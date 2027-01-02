@@ -19,9 +19,12 @@ use naves_core::water::bridges::WaterUnderDeck;
 use naves_core::water::crossings::{CrossingKind, ReachSpan, Spans, WaterCrossing};
 use naves_core::water::levels::{Levels, water_levels, water_levels_under};
 use naves_core::water::network::{FlowNetwork, NodeRef, Reach};
+use naves_core::water::openings::Closed;
 use naves_core::water::passages::{CROSSING_LOWER_MAX_M, PIPE_ROOM_M, ROOM_TOL_M};
 use naves_core::water::stands::Caps;
-use naves_core::water::upper::{DeckOver, bridged, deck_caps, give_way, upper_courses};
+use naves_core::water::upper::{
+    DeckOver, bridged, closed_passages, deck_caps, give_way, upper_courses,
+};
 use naves_core::water::{BANK_FREEBOARD_M, WATER_CLEARANCE_ROW_M};
 use waterfix::{grid, one_reach};
 
@@ -255,4 +258,56 @@ fn the_upper_course_is_kept_open_beside_its_bridges_up_to_the_next_culvert() {
         .map(|part| (part.reach, part.from_m, part.to_m))
         .collect();
     assert_eq!(parts, [("main".to_string(), 40.0, 100.0)]);
+}
+
+#[test]
+fn the_row_under_a_bridge_begins_in_the_closed_place_beside_it() {
+    let net = valley();
+    let bridge = |reach: &str, along_m: f64| WaterCrossing {
+        line: format!("road over {reach}"),
+        rail: false,
+        reach: reach.to_string(),
+        at: (200.0 + along_m, 200.0),
+        along_m,
+        angle_deg: 90.0,
+        kind: CrossingKind::Bridge { added: false },
+    };
+    let closed = |reach: &str, from_m: f64, to_m: f64| Closed {
+        reach: reach.to_string(),
+        from_m,
+        to_m,
+        at: (200.0 + f64::midpoint(from_m, to_m), 200.0),
+    };
+    let crossings = [
+        bridge("main", 20.0),
+        bridge("main", 50.0),
+        bridge("river", 10.0),
+    ];
+    // closed behind the second bridge, around the first, in a river, and where no bridge is
+    let found = closed_passages(
+        &net,
+        &crossings,
+        &[
+            closed("main", 53.0, 69.0),
+            closed("main", 12.0, 24.0),
+            closed("river", 5.0, 15.0),
+            closed("side", 5.0, 15.0),
+        ],
+    );
+    let of: Vec<(&str, f64, Pt)> = found
+        .iter()
+        .map(|p| (p.crossing.line.as_str(), p.crossing.along_m, p.crossing.at))
+        .collect();
+    assert_eq!(
+        of,
+        [
+            ("road over main", 53.0, (253.0, 200.0)),
+            ("road over main", 20.0, (220.0, 200.0)),
+        ]
+    );
+    let parts: Vec<(f64, f64)> = found
+        .iter()
+        .map(|p| (p.parts[0].from_m, p.parts[0].to_m))
+        .collect();
+    assert_eq!(parts, [(53.0, 69.0), (12.0, 24.0)]);
 }

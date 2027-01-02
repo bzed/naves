@@ -15,11 +15,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::corridor::{Pt, WaterClass};
+use crate::rail::point_along;
 use crate::water::beds::{Water, figures, nearest_on};
 use crate::water::bridges::WaterUnderDeck;
-use crate::water::crossings::{CrossingKind, Part, SpanKind, Spans, WaterCrossing};
+use crate::water::crossings::{CrossingKind, Part, Passage, SpanKind, Spans, WaterCrossing};
 use crate::water::levels::{Levels, arriving_at};
 use crate::water::network::{FlowNetwork, Reach};
+use crate::water::openings::Closed;
 use crate::water::passages::{
     CROSSING_LOWER_MAX_M, Lowered, PIPE_ROOM_M, ROOM_TOL_M, by_id, held_by,
 };
@@ -186,6 +188,50 @@ pub fn bridged(net: &FlowNetwork, crossings: &[WaterCrossing], spans: &Spans) ->
         }
     }
     out
+}
+
+/// A passage for each of the `closed` places of the streams of `net`, under the nearest of the bridges among `crossings`:
+/// its deck is too short for an opening on this terrain, and the water goes through a row of pipes there. Its only part is
+/// the closed place, and its crossing lies in it. A river gets none, and nor does a place with no bridge over its reach.
+#[must_use]
+pub fn closed_passages(
+    net: &FlowNetwork,
+    crossings: &[WaterCrossing],
+    closed: &[Closed],
+) -> Vec<Passage> {
+    let reaches = by_id(net);
+    closed
+        .iter()
+        .filter_map(|place| {
+            let &(_, reach) = reaches.get(place.reach.as_str())?;
+            if reach.class == WaterClass::River {
+                return None;
+            }
+            let beside = |along: f64| (place.from_m - along).max(along - place.to_m).max(0.0);
+            let crossing = crossings
+                .iter()
+                .filter(|c| matches!(c.kind, CrossingKind::Bridge { .. }) && c.reach == place.reach)
+                .min_by(|a, b| beside(a.along_m).total_cmp(&beside(b.along_m)))?;
+            // the row is looked for from there: beside the bridge the water may be open
+            let along_m = crossing
+                .along_m
+                .clamp(place.from_m, place.to_m.max(place.from_m));
+            Some(Passage {
+                crossing: WaterCrossing {
+                    along_m,
+                    at: point_along(&reach.points, along_m),
+                    ..crossing.clone()
+                },
+                parts: vec![Part {
+                    reach: place.reach.clone(),
+                    from_m: place.from_m,
+                    to_m: place.to_m,
+                }],
+                line: Vec::new(),
+                half_m: 0.0,
+            })
+        })
+        .collect()
 }
 
 /// Takes the surface under the `decks` over the upper course of a river to where the water may come down for them

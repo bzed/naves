@@ -545,6 +545,64 @@ fn a_bridge_too_short_to_open_the_ground_under_it_stands_over_a_pipe() {
     }
 }
 
+#[test]
+fn a_pipe_under_a_railway_bridge_lies_under_its_deck() {
+    // a railway whose bridge is 2 m long: nothing can be opened under it, and the pipe has to go under the deck
+    let nodes = [
+        (1, 500.0, 750.0),
+        (2, 500.0, 350.0),
+        (3, 500.0, 200.0),
+        (4, 200.0, 500.0),
+        (5, 499.0, 500.0),
+        (6, 501.0, 500.0),
+        (7, 800.0, 500.0),
+    ];
+    let bridge = vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")];
+    let ways: Vec<Way> = vec![
+        (10, vec![1, 2], vec![("waterway", "stream")]),
+        (11, vec![2, 3], vec![("waterway", "river")]),
+        (20, vec![4, 5], vec![("railway", "rail")]),
+        (21, vec![5, 6], bridge),
+        (22, vec![6, 7], vec![("railway", "rail")]),
+    ];
+    for solve in SOLVES {
+        let on = built(|_, y| (y - 500.0) * 0.02, &nodes, &ways, solve);
+        let crossing = &water(&on).crossings[0];
+        assert_eq!(
+            crossing.kind,
+            CrossingKind::Bridge { added: false },
+            "{solve:?}"
+        );
+        let over = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::WaterClearance)
+            .find_map(|v| {
+                let (_, rest) = v.message.split_once("stands ")?;
+                rest.split_once(" m")?.0.parse::<f64>().ok()
+            })
+            .unwrap();
+        let surface = water(&on)
+            .levels
+            .bank_top(&crossing.reach, crossing.along_m)
+            .unwrap()
+            - naves_core::water::BANK_FREEBOARD_M;
+        let row = pipes(&on, 21);
+        assert_flows(&on, &row, &format!("{solve:?}"));
+        for pipe in &row {
+            if (pipe.at.1 - crossing.at.1).abs() > 2.0 {
+                continue;
+            }
+            let top = pipe.bottom + pipe.width;
+            assert!(
+                top < surface + over + 0.05,
+                "{solve:?}: a pipe up to {top:.2} under a deck at {:.2}",
+                surface + over
+            );
+        }
+    }
+}
+
 /// Turns the pipe of the fake game so that it lies along the x axis of its model.
 fn turn_the_pipe(env: &naves_export::testing::FakeEnv) {
     let (r, half) = (1.23, 1.52);
