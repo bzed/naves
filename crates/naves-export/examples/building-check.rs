@@ -6047,10 +6047,11 @@ fn look_figures(
         .iter()
         .filter(|building| building.slot == 0)
         .filter_map(|building| {
+            let model = by_path.get(building.model.as_str())?;
             Some(Stands {
                 site: sites.get(*index.get(&building.id)?)?,
-                model: by_path.get(building.model.as_str())?,
-                at: building.at,
+                model,
+                at: centre_at(&model.shape, building.at, building.yaw),
             })
         })
         .collect();
