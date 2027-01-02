@@ -145,14 +145,7 @@ impl Suits {
     #[must_use]
     pub fn low_enough(&self, model: &BuildingModel) -> bool {
         match model.category {
-            Category::Church
-            | Category::Chapel
-            | Category::Castle
-            | Category::Palace
-            | Category::School
-            | Category::Hospital
-            | Category::Station
-            | Category::Special => true,
+            own if any_height(own) => true,
             // the plant of a works is as high as it is
             hall if is_hall(hall) => {
                 model.purpose.is_some() || self.hall_m.is_none_or(|most| model.shape.height <= most)
@@ -171,6 +164,22 @@ impl Suits {
             && (model.places.is_empty()
                 || model.places.iter().any(|place| self.places.contains(place)))
     }
+}
+
+/// Whether the buildings of `category` keep their own model whatever its storeys: a landmark is as high as it is.
+#[must_use]
+pub fn any_height(category: Category) -> bool {
+    matches!(
+        category,
+        Category::Church
+            | Category::Chapel
+            | Category::Castle
+            | Category::Palace
+            | Category::School
+            | Category::Hospital
+            | Category::Station
+            | Category::Special
+    )
 }
 
 /// What [`suits`] looks at.

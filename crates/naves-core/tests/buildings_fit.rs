@@ -63,6 +63,11 @@ fn a_house_with_panels_and_an_ordinary_works_are_no_power_station() {
         &[("building", "house")][..],
         &[("power", "generator"), ("generator:source", "solar")],
         &[("power", "plant"), ("plant:source", "solar")],
+        &[
+            ("power", "plant"),
+            ("plant:source", "solar"),
+            ("industrial", "power_plant"),
+        ],
         &[("landuse", "industrial")],
         &[("man_made", "works")],
         &[("communication:radio", "no")],

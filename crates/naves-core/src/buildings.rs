@@ -70,7 +70,7 @@ pub use stage::{
     check_built, place,
 };
 pub use street::{HouseWish, SideHouse, place_side};
-pub use suit::{Suits, SuitsInput, suits};
+pub use suit::{Suits, SuitsInput, any_height, suits};
 
 /// Whether a build places buildings. Off until the maintainer has seen the result in the game.
 pub const BUILDINGS_ENABLED: bool = false;

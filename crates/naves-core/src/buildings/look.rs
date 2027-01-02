@@ -176,8 +176,9 @@ pub(super) fn named_by(tags: &Tags) -> BTreeSet<Purpose> {
     // the panels on a roof make no power station of a house, nor does a field of them
     let of_the_sun = any_of(&["generator:source", "plant:source"], &["solar", "wind"]);
     add(
-        any_of(&["power"], &["plant", "substation"]) && !of_the_sun
-            || any_of(&["industrial"], &["power", "power_plant"]),
+        (any_of(&["power"], &["plant", "substation"])
+            || any_of(&["industrial"], &["power", "power_plant"]))
+            && !of_the_sun,
         P::Power,
     );
     add(

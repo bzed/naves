@@ -147,10 +147,10 @@ use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
     DropReason, EarthReport, Fault, FindingsInput, GROUP_M, Ground, Group, GroupKind, HouseSet,
     MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, PlaceKind, Placed, PlacedBuilding,
-    PlanInput, Purpose, ReadSites, Role, Seat, Site, Space, Standing, Suits, SuitsInput, UserSites,
+    PlanInput, Purpose, ReadSites, Role, Seat, Site, Space, Standing, Suits, UserSites, any_height,
     apart_m, best_yaw, built_up_m2, category, centre_at, check, check_built, findings, fits,
     footprint, groups, groups_at, held_ground, name_of, pads_moved, place, plan, provisional,
-    purposes, read_sites, roles, shorter, smaller, stand_ins, suits, touching, whole, zero_at,
+    purposes, read_sites, roles, shorter, smaller, stand_ins, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -1246,30 +1246,6 @@ fn plan_of<'a>(
         settings: &project.buildings,
         scale: &project.scale,
         cell_m,
-    })
-}
-
-/// What suits every building of OpenStreetMap, as the plan sees it.
-fn suits_of(inputs: &Inputs, project: &Project, found: &[Group], roles: &[Role]) -> Vec<Suits> {
-    let sites = &inputs.read.sites;
-    let mut standing: Vec<Standing> = (0..sites.len())
-        .map(|i| Standing {
-            group: GroupKind::Single,
-            role: roles.get(i).copied().unwrap_or(Role::Main),
-        })
-        .collect();
-    for group in found {
-        for &i in &group.members {
-            if let Some(one) = standing.get_mut(i) {
-                one.group = group.kind;
-            }
-        }
-    }
-    suits(&SuitsInput {
-        sites,
-        standing: &standing,
-        scale: &project.scale,
-        terrain: Some(&inputs.terrain),
     })
 }
 
@@ -3939,7 +3915,10 @@ fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     let mut room_of: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut faults = 0_usize;
     let mut world_clock = Instant::now();
-    let suits = suits_of(&inputs, &project, &found, &all_roles);
+    // the plan's own, with the style of the quarter on them
+    let user = UserSites::default();
+    let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
+    let suits = plan_of(&inputs, &project, models, &user, cell_m).suits;
     let anything = Suits::default();
     for (i, site) in sites.iter().enumerate() {
         let kind = kind_of.get(i).copied().unwrap_or(GroupKind::Single);
@@ -6118,18 +6097,13 @@ fn purpose_figures(all: &[&Stands<'_>]) -> Vec<Figure> {
     ]
 }
 
-/// The buildings that are more than a storey higher than their own tag says. A church and a castle are as high as they are,
-/// and a tag that is no number says nothing.
+/// The buildings that are more than a storey higher than their own tag says. One that keeps its own model whatever its
+/// storeys ([`any_height`]) does not count, and a tag that is no number says nothing.
 fn storey_figure(all: &[&Stands<'_>]) -> Figure {
     let levels =
         |site: &Site| -> Option<f64> { site.tags.get("building:levels")?.trim().parse().ok() };
     let tagged: Vec<(f64, &&Stands<'_>)> = (all.iter())
-        .filter(|one| {
-            !matches!(
-                one.model.category,
-                Category::Church | Category::Chapel | Category::Castle | Category::Station
-            )
-        })
+        .filter(|one| !any_height(one.model.category))
         .filter_map(|one| Some((levels(one.site)?, one)))
         .collect();
     let higher = (tagged.iter())
@@ -6248,7 +6222,7 @@ fn write_choices(
         let said = |tags: &BTreeMap<String, String>| {
             (tags.iter())
                 .filter(|(key, _)| !QUIET_TAGS.iter().any(|quiet| key.starts_with(quiet)))
-                .map(|(key, value)| format!("{key}={value}"))
+                .map(|(key, value)| one_field(&format!("{key}={value}")))
                 .collect::<Vec<_>>()
                 .join(" ")
         };
@@ -6273,6 +6247,11 @@ fn write_choices(
     }
     std::fs::write(file, text)?;
     Ok(())
+}
+
+/// `text` as part of one field of a table with tabs: what would end the field or the line is a space.
+fn one_field(text: &str) -> String {
+    text.replace(['\t', '\r', '\n'], " ")
 }
 
 /// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
@@ -7438,6 +7417,11 @@ mod tests {
     use naves_core::surround::KeptShape;
 
     use super::*;
+
+    #[test]
+    fn a_tag_with_a_tab_or_a_new_line_stays_one_field() {
+        assert_eq!(one_field("note=a\tb\r\nc"), "note=a b  c");
+    }
 
     #[test]
     fn only_what_the_user_put_keeps_the_ground_before_a_door_free() {

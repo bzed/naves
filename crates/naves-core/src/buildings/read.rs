@@ -671,14 +671,10 @@ fn find_setting(osm: &OsmData, frame: &MapGeo, horizontal: f64, found: &mut [Fou
         if !(forest || camp || farmed) && purposes.is_empty() {
             continue;
         }
-        let reach = horizontal
-            * if farmed {
-                FARMED_M
-            } else if forest {
-                FOREST_M
-            } else {
-                0.0
-            };
+        let reach_of = |is: bool, real_m: f64| if is { real_m * horizontal } else { 0.0 };
+        let forest_reach = reach_of(forest, FOREST_M);
+        let farmed_reach = reach_of(farmed, FARMED_M);
+        let reach = forest_reach.max(farmed_reach);
         for outline in outlines(osm, frame, id, LANDUSE_LIMITS).unwrap_or_default() {
             let Some(outer) = outline.rings.first() else {
                 continue;
@@ -701,9 +697,14 @@ fn find_setting(osm: &OsmData, frame: &MapGeo, horizontal: f64, found: &mut [Fou
                     setting.purposes.extend(&purposes);
                 }
                 let asked = forest && !setting.forest || farmed && !setting.farmed;
-                if asked && (holds || to_edge(&outline.rings, at) <= reach) {
-                    setting.forest |= forest;
-                    setting.farmed |= farmed;
+                if asked {
+                    let away = if holds {
+                        0.0
+                    } else {
+                        to_edge(&outline.rings, at)
+                    };
+                    setting.forest |= forest && away <= forest_reach;
+                    setting.farmed |= farmed && away <= farmed_reach;
                 }
             }
         }

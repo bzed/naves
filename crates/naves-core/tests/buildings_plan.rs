@@ -479,6 +479,15 @@ fn a_building_knows_the_forest_the_camp_the_fields_and_the_works_around_it() {
         map.house(5, (0.0, -890.0), 10.0, 8.0, HOUSE);
         map.house(21, (0.0, 1030.0), 400.0, 100.0, &[("landuse", "farmland")]);
         map.house(22, (0.0, -1050.0), 400.0, 100.0, &[("landuse", "farmland")]);
+        // 50 m from a wood with a field in it: the field reaches it, the wood does not
+        map.house(8, (3000.0, 0.0), 10.0, 8.0, HOUSE);
+        map.house(
+            26,
+            (3100.0, 0.0),
+            100.0,
+            100.0,
+            &[("natural", "wood"), ("landuse", "farmland")],
+        );
         // on a camp site and in a quarry
         map.house(6, (1500.0, 0.0), 10.0, 8.0, HOUSE);
         map.house(23, (1500.0, 0.0), 90.0, 90.0, &[("tourism", "camp_site")]);
@@ -504,7 +513,7 @@ fn a_building_knows_the_forest_the_camp_the_fields_and_the_works_around_it() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(of(&|s| s.setting.forest), ways(&[1, 2]), "{scale}");
-        assert_eq!(of(&|s| s.setting.farmed), ways(&[4]), "{scale}");
+        assert_eq!(of(&|s| s.setting.farmed), ways(&[4, 8]), "{scale}");
         assert_eq!(of(&|s| s.setting.camp), ways(&[6]), "{scale}");
         assert_eq!(
             of(&|s| !s.setting.purposes.is_empty()),
