@@ -702,3 +702,63 @@ fn what_stands_in_or_varies_is_not_higher() {
     );
     assert_eq!(varied[1].path, "first");
 }
+
+// --- what the ground takes (part 1, point 9)
+
+#[test]
+fn the_ground_falls_under_a_model_as_it_lies() {
+    // the ground rises 1 m in 5 to the east and not at all to the north
+    let ground = terrain(1024.0, 4.0, |x, _| 0.2 * x);
+    let lying = site(1, (512.0, 512.0), 20.0, 10.0, HUT);
+    let across = Site {
+        rect: naves_core::flat::Rect {
+            along: (0.0, 1.0),
+            ..lying.rect
+        },
+        ..lying.clone()
+    };
+    let mut house = model("house", Category::House, 20.0, 10.0);
+    let fall = |site: &Site, model: &BuildingModel| {
+        suiting(
+            std::slice::from_ref(site),
+            GroupKind::Village,
+            Some(&ground),
+        )[0]
+        .fall_m(model)
+    };
+    // 4 m along the long side and 2 m across it, less the metre a floor takes up
+    assert!((fall(&lying, &house) - 3.0).abs() < 1e-3);
+    assert!((fall(&across, &house) - 1.0).abs() < 1e-3);
+    house.shape.depth = 3.5;
+    assert!((fall(&lying, &house) - 0.5).abs() < 1e-3);
+    assert!(fall(&across, &house).abs() < 1e-9);
+}
+
+#[test]
+fn on_a_slope_a_smaller_house_wins_and_on_flat_ground_the_one_that_fits() {
+    let models = [
+        model("large", Category::House, 22.0, 15.0),
+        model("middle", Category::House, 14.0, 10.0),
+        model("tiny", Category::House, 8.0, 6.0),
+    ];
+    let one = site(1, (512.0, 512.0), 22.0, 15.0, &[("building", "house")]);
+    let of = |slope: f64, category| {
+        let ground = terrain(1024.0, 4.0, |x, _| slope * x);
+        let suits = &suiting(
+            std::slice::from_ref(&one),
+            GroupKind::Village,
+            Some(&ground),
+        )[0];
+        gets(&models, &one, category, main_in(GroupKind::Village), suits).map(str::to_string)
+    };
+    for category in [Category::House, Category::Apartment] {
+        assert_eq!(of(0.0, category).as_deref(), Some("large"));
+        assert_eq!(
+            of(0.04, category).as_deref(),
+            Some("large"),
+            "a gentle slope is none"
+        );
+        // never one of less than half the sides
+        assert_eq!(of(0.35, category).as_deref(), Some("middle"));
+    }
+}

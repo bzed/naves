@@ -14,6 +14,11 @@
 //!
 //! Alone is a building with fewer than four others within 130 m on the map.
 //!
+//! # How steep the ground is
+//!
+//! [`Suits::fall_m`] is what the ground falls under a model that stands as the building does: what goes beyond
+//! [`FREE_FALL_M`], or beyond the foundation of the model where that is deeper, costs in the choice.
+//!
 //! # How high it may be
 //!
 //! A building may have one storey more than its `building:levels`; without the tag as many as the median of the tagged
@@ -33,7 +38,7 @@ use super::models::{is_mountain_hut, levels};
 use super::{
     BuildingModel, Category, GroupKind, Landuse, PlaceKind, Purpose, Site, Standing, purposes,
 };
-use crate::flat::Point;
+use crate::flat::{Point, Rect};
 use crate::heightmap::Heightmap;
 use crate::project::Scale;
 
@@ -69,6 +74,10 @@ const STOREYS_ELSE: u8 = 2;
 pub const HALL_VILLAGE_M: f64 = 9.0;
 /// And one in a town.
 pub const HALL_TOWN_M: f64 = 12.0;
+/// What the ground may fall under a model before it counts, in map metres: a floor and a step take that up.
+const FREE_FALL_M: f64 = 1.0;
+/// The ground is looked at no nearer to the middle of a building than this, in map metres: a terrain cell is no finer.
+const SLOPE_M: f64 = 5.0;
 /// What a storey counts of a hall whose storeys a tag says.
 const HALL_STOREY_M: f64 = 4.0;
 
@@ -84,6 +93,8 @@ pub struct Suits {
     pub storeys: Option<u8>,
     /// The most metres of height of a hall; without it any.
     pub hall_m: Option<f64>,
+    /// How much the ground falls along the longer side of the building and across it, in metres a metre of the map.
+    pub slope: (f64, f64),
 }
 
 /// Whether a building of this category is a hall, whose height says more than its storeys.
@@ -110,6 +121,15 @@ pub(super) fn no_higher(first: &BuildingModel, other: &BuildingModel) -> bool {
 }
 
 impl Suits {
+    /// What the ground falls under `model` beyond what its foundation takes up, in map metres.
+    #[must_use]
+    pub fn fall_m(&self, model: &BuildingModel) -> f64 {
+        let (a, b) = model.shape.rect.half;
+        let fall = 2.0 * (a.max(b) * self.slope.0 + a.min(b) * self.slope.1);
+        let free = FREE_FALL_M.max(model.shape.depth);
+        (fall - free).max(0.0)
+    }
+
     /// Whether `model` is no higher than the building may be (see the [module](self)).
     #[must_use]
     pub fn low_enough(&self, model: &BuildingModel) -> bool {
@@ -167,6 +187,26 @@ fn in_the_mountains(terrain: &Heightmap, scale: &Scale, at: Point) -> bool {
         high = high.max(height);
     }
     high - low >= MOUNTAIN_M
+}
+
+/// How much the ground falls along the longer side of `rect` and across it, on the map.
+fn slope(terrain: &Heightmap, rect: &Rect) -> (f64, f64) {
+    let (along, (a, b)) = (rect.along, rect.half);
+    let across = (-along.1, along.0);
+    let of = |dir: Point, half: f64| {
+        let reach = half.max(SLOPE_M);
+        let at = |t: f64| {
+            let (x, y) = (rect.centre.0 + t * dir.0, rect.centre.1 + t * dir.1);
+            f64::from(terrain.sample(x, y).height)
+        };
+        let slope = (at(reach) - at(-reach)).abs() / (2.0 * reach);
+        if slope.is_finite() { slope } else { 0.0 }
+    };
+    if a >= b {
+        (of(along, a), of(across, b))
+    } else {
+        (of(across, b), of(along, a))
+    }
 }
 
 /// Whether the building is one of a works: a quarry, a mine, a cement or coal plant or a power station.
@@ -283,6 +323,7 @@ pub fn suits(input: &SuitsInput<'_>) -> Vec<Suits> {
                 purposes,
                 storeys: Some(storeys),
                 hall_m: hall_m(own, group),
+                slope: (input.terrain).map_or((0.0, 0.0), |ground| slope(ground, &site.rect)),
             }
         })
         .collect()

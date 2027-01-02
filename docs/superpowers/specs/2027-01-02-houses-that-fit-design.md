@@ -52,7 +52,9 @@ building whose tags name that purpose, never to fill a gap).
    cowsheds of the game are 8.2 to 8.6 m high and one barn alone is lower. Where nothing is low enough the lowest is taken.
    What stands in for a model later is no higher than that, or than two storeys and 9 m.
 8. A large lone building without a use is a barn only within 100 m of farmland or a farmyard, else a large house.
-9. Large models on a slope cost by the fall of the ground under them, so that a smaller one wins.
+9. Large models on a slope cost by the fall of the ground under them, so that a smaller one wins: each metre beyond the first,
+   or beyond the depth of the foundation, costs a point of the score (the size counts four), and models down to half the sides
+   of the building are in the choice.
 10. Climate: in `dry` the flat-roofed Nasdara houses (set D) and plain plastered ones (set C only where D has no size);
     everywhere else nothing of `structures_takistan`. A dry map needs that DLC already. Blocks of flats of five and more
     storeys may be `tenement_high_*` in `dry`.

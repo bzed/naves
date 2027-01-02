@@ -65,7 +65,10 @@ the plant of a works are as high as they are.
 
 **Then the size**: a model fits when its longer and its shorter side are 0.7 to 1.25 times those of the real building.
 Among the models that fit, the size counts most; the storeys that `building:levels` says, a house that can be entered,
-loot in the mission's `mapgroupproto.xml` and a style that suits a farm or a single house count as well. A **landmark** (a church, a chapel, a castle,
+loot in the mission's `mapgroupproto.xml` and a style that suits a farm or a single house count as well.
+On a slope the ground that falls under a model counts against it, beyond one metre or the depth of its foundation: a
+smaller model, down to half the sides of the building, or one on a cellar then wins over a large one that would need a
+hole in the hill. A **landmark** (a church, a chapel, a castle,
 a school, a hospital, a town hall, a fire station, a hotel, a supermarket, a department store, a mall, a police station, a
 clinic, a pharmacy, a petrol station, a library, a theatre, a cinema, a museum, a named mountain hut) takes the best model
 of its category whatever its size, one made for what it is (a police station) before others; a railway station takes the

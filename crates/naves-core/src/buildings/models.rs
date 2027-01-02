@@ -111,6 +111,10 @@ use crate::project::Scale;
 
 /// Each side of a model that fits is between these parts of the building's.
 const FIT: (f64, f64) = (0.7, 1.25);
+/// On a slope a model is taken whose sides are down to this part of the building's ([`Suits::fall_m`]).
+const LEAST_ON_A_SLOPE: f64 = 0.5;
+/// What a metre of fall under a model takes off its score.
+const FALL_COST: f64 = 1.0;
 /// Scores closer than this are a tie.
 const TIE: f64 = 1e-9;
 /// How many of the nearest buildings done are looked at for [`vary`].
@@ -666,9 +670,14 @@ fn size_match(site: &Site, model: &BuildingModel) -> f64 {
 /// Whether each side of the model is 0.7 to 1.25 times that of the building.
 #[must_use]
 pub fn fits(site: &Site, model: &BuildingModel) -> bool {
+    sides_within(site, model, FIT)
+}
+
+/// Whether each side of the model is between these parts of that of the building.
+fn sides_within(site: &Site, model: &BuildingModel, parts: (f64, f64)) -> bool {
     let ((long, short), (l, w)) = (sides(&model.shape.rect), sides(&site.rect));
-    let fits = |model: f64, real: f64| (FIT.0 * real..=FIT.1 * real).contains(&model);
-    fits(long, l) && fits(short, w)
+    let within = |model: f64, real: f64| (parts.0 * real..=parts.1 * real).contains(&model);
+    within(long, l) && within(short, w)
 }
 
 /// `building:levels` as a whole number, from 1.
@@ -679,7 +688,7 @@ pub(super) fn levels(site: &Site) -> Option<u8> {
         .find(|n| (levels - f64::from(*n)).abs() <= 0.5)
 }
 
-fn score(site: &Site, model: &BuildingModel, group: GroupKind) -> f64 {
+fn score(site: &Site, model: &BuildingModel, group: GroupKind, suits: &Suits) -> f64 {
     let storeys = levels(site).map_or(0.0, |levels| match model.storeys.abs_diff(levels) {
         0 => 1.0,
         1 => 0.5,
@@ -695,7 +704,7 @@ fn score(site: &Site, model: &BuildingModel, group: GroupKind) -> f64 {
         + storeys
         + f64::from(u8::from(model.shape.enterable))
         + 0.5 * f64::from(u8::from(model.loot));
-    sum * model.weight * if at_home { 1.0 } else { 0.5 }
+    sum * model.weight * if at_home { 1.0 } else { 0.5 } - FALL_COST * suits.fall_m(model)
 }
 
 /// The number that decides between equal scores.
@@ -733,7 +742,9 @@ pub fn provisional<'a>(
     seed: u64,
 ) -> Option<&'a BuildingModel> {
     let mut pool = pool(site, category, standing.role, suits, set);
-    take_best(&mut pool, site, seed, |m| score(site, m, standing.group))
+    take_best(&mut pool, site, seed, |m| {
+        score(site, m, standing.group, suits)
+    })
 }
 
 /// The models of which [`provisional`] takes the best.
@@ -746,15 +757,15 @@ fn pool<'a>(
 ) -> Vec<&'a BuildingModel> {
     match category {
         Category::Palace => Vec::new(),
-        Category::Hut => by_size(site, low(huts(site, suits, set), suits)),
+        Category::Hut => by_size(site, suits, low(huts(site, suits, set), suits)),
         // the game has a big and a small one
-        Category::Station => by_size(site, low(set.or_neighbour(category, suits), suits)),
+        Category::Station => by_size(site, suits, low(set.or_neighbour(category, suits), suits)),
         // the models of the game are far larger than the schools and clinics of the map
         Category::School | Category::Hospital => match under_limit(site, category, suits, set) {
-            Some(under) => by_size(site, under),
+            Some(under) => by_size(site, suits, under),
             // nothing under the limit: a landmark is chosen as it always was
             None if role == Role::Landmark => low(set.or_neighbour(category, suits), suits),
-            None => by_size(site, low(set.or_neighbour(category, suits), suits)),
+            None => by_size(site, suits, low(set.or_neighbour(category, suits), suits)),
         },
         // a large house is one of the large houses, or a small block of flats
         Category::Apartment | Category::Hotel => {
@@ -764,12 +775,12 @@ fn pool<'a>(
             } else {
                 set.houses(suits)
             };
-            by_size(site, low(all, suits))
+            by_size(site, suits, low(all, suits))
         }
         _ => {
             let mut all = low(set.or_neighbour(category, suits), suits);
             if role != Role::Landmark {
-                return by_size(site, all);
+                return by_size(site, suits, all);
             }
             // what is made for the landmark shows best what it is
             if all.iter().any(|m| m.purpose.is_some()) {
@@ -847,18 +858,25 @@ fn low<'a>(mut pool: Vec<&'a BuildingModel>, suits: &Suits) -> Vec<&'a BuildingM
 }
 
 /// `pool` narrowed to the models that fit `site` if any does, else to those of the nearest size: the rule of an
-/// ordinary building (design 6.5 rule 3).
-fn by_size<'a>(site: &Site, mut pool: Vec<&'a BuildingModel>) -> Vec<&'a BuildingModel> {
-    if pool.iter().any(|m| fits(site, m)) {
-        pool.retain(|m| fits(site, m));
-    } else if let Some(nearest) = pool
-        .iter()
+/// ordinary building (design 6.5 rule 3). Where the ground falls more under one of these than it can take up, the ones
+/// down to half the sides of the building are in it too, and the score weighs size against fall.
+fn by_size<'a>(site: &Site, suits: &Suits, pool: Vec<&'a BuildingModel>) -> Vec<&'a BuildingModel> {
+    let nearest = (pool.iter())
         .map(|m| size_match(site, m))
         .max_by(f64::total_cmp)
-    {
-        pool.retain(|m| size_match(site, m) >= nearest - TIE);
-    }
-    pool
+        .unwrap_or(0.0);
+    let fitting = pool.iter().any(|m| fits(site, m));
+    let of_the_size = |m: &BuildingModel| {
+        if fitting {
+            fits(site, m)
+        } else {
+            size_match(site, m) >= nearest - TIE
+        }
+    };
+    let steep = (pool.iter()).any(|m| of_the_size(m) && suits.fall_m(m) > 0.0);
+    (pool.into_iter())
+        .filter(|m| of_the_size(m) || steep && sides_within(site, m, (LEAST_ON_A_SLOPE, FIT.1)))
+        .collect()
 }
 
 fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
@@ -911,9 +929,9 @@ pub fn vary<'a>(
                     .filter(|m| !near.contains(&m.path.as_str()) && close(m, now))
                     .filter(|m| suits.low_enough(m) || no_higher(now, m))
                     .collect();
-                while let Some(other) =
-                    take_best(&mut others, site, seed, |m| score(site, m, standing.group))
-                {
+                while let Some(other) = take_best(&mut others, site, seed, |m| {
+                    score(site, m, standing.group, suits)
+                }) {
                     if fits(i, now, other) {
                         if let Some(slot) = models.get_mut(at) {
                             *slot = other;
