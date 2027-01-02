@@ -75,7 +75,7 @@ After the forest floor is painted, a cell of forest, grass, meadow or scrub whos
 12 m, is above a limit becomes rock. The limit wanders between 40° and 50° with a seeded noise of 30 m (map), so that
 the change is irregular and flatter ledges keep their floor. Cells that the user painted, beds, roads, lots and
 settlement ground stay. The forest outline does not change, so the trees of section 3 stand on that rock; ferns,
-cones and other things of the forest floor do not. Rock is a class that most mountain tiles have already; the report's
+cones and other things of the forest floor do not. Mountain pine on drawn scrub stands on it up to 45°. Rock is a class that most mountain tiles have already; the report's
 count of merged classes must not rise by more than a tenth.
 
 ## Measures

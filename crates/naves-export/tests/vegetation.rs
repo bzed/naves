@@ -834,6 +834,7 @@ fn the_report_has_vegetation_measures() {
         "followers_dropped",
         "line_gap_cells",
         "earthwork_cells",
+        "cliff_cells",
     ] {
         assert!(v.get(key).is_some(), "{key}");
     }
@@ -1730,6 +1731,40 @@ fn the_foot_of_a_tree_is_hidden_on_a_slope_of_almost_60_degrees() {
         );
     }
     assert!(steep > 300, "{steep} trees on the steep ground");
+}
+
+#[test]
+fn a_cliff_is_rock_under_its_trees() {
+    let g = steep_build();
+    assert!(g.vegetation_report.as_ref().unwrap().cliff_cells > 100_000);
+    // what the user painted stays
+    assert_eq!(g.surfaces.at(300.0, 600.0), SurfaceClass::Meadow);
+    let on_rock = g
+        .vegetation
+        .iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("forest:"))
+        })
+        .filter(|o| g.surfaces.at(o.x, o.y) == SurfaceClass::Rock)
+        .count();
+    assert!(on_rock > 300, "{on_rock} trees on the rock");
+    // no floor of the forest on more than 50 degrees over 12 m
+    let cell = g.surfaces.cell_m;
+    let height = |x: f64, y: f64| f64::from(g.heightmap.sample(x, y).height);
+    for (row, col) in (0..g.surfaces.size).flat_map(|r| (0..g.surfaces.size).map(move |c| (r, c))) {
+        let (x, y) = ((f64::from(col) + 0.5) * cell, (f64::from(row) + 0.5) * cell);
+        let east = (height(x + 6.0, y) - height(x - 6.0, y)) / 12.0;
+        let north = (height(x, y + 6.0) - height(x, y - 6.0)) / 12.0;
+        let class = g.surfaces.at(x, y);
+        assert!(
+            !matches!(
+                class,
+                SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous
+            ) || east.hypot(north).atan().to_degrees() <= 50.0,
+            "forest floor on a cliff at {x} {y}"
+        );
+    }
 }
 
 #[test]

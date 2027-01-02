@@ -11,6 +11,7 @@ use tree_line::TreeLineFrom;
 
 pub mod bands;
 pub mod belt;
+pub mod cliffs;
 pub mod edits;
 pub mod fills;
 pub mod floor;
@@ -60,6 +61,8 @@ pub struct VegetationReport {
     pub line_gap_cells: usize,
     /// How many ground cells the earthwork turned to rock or grass.
     pub earthwork_cells: usize,
+    /// How many ground cells of a cliff turned to rock.
+    pub cliff_cells: usize,
     /// The share of the forest cells whose density comes from measured tree cover, 0 to 1.
     pub density_measured_share: f64,
     /// Per file of `sources.tree_cover`, by its path as listed, the share of the forest cells where it is the first

@@ -184,6 +184,10 @@ fn ground_of(
     let side = (map_m / STEP_M) as usize;
     let real = project.scale.height;
     let means = Means::new(hm, 120.0 * project.scale.horizontal);
+    // the ground has a class per cell of its own grid
+    let size_m = out.surfaces.cell_m;
+    let middle = |v: f64| ((v / size_m).floor() + 0.5) * size_m;
+    let cell_centre = |at: At| (middle(at.0), middle(at.1));
     let cell_at = |frame: Option<&MapGeo>, at: At| {
         let sample = hm.sample(at.0, at.1);
         let code = frame
@@ -199,7 +203,7 @@ fn ground_of(
             scrub: decided.at(at.0, at.1) == SurfaceClass::Scrub,
             built: out.surfaces.at(at.0, at.1),
             crest: (height - means.at(at)) / real > 10.0,
-            cliff: steep_deg(hm, at, 6.0) > 50.0,
+            cliff: steep_deg(hm, cell_centre(at), 6.0) > 50.0,
         }
     };
     let frame = || MapGeo::new(project).ok();

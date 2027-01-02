@@ -52,6 +52,11 @@ many trees stand there. Above 45 degrees there are no big trees (size 3). Everyt
 45 degrees, with half the density from 35 degrees on (the thickets of mountain pine on drawn scrub are not thinned). A
 `[[fill]]` of your own has the limits that it sets, by default 45 and 35 degrees, also for the forest.
 
+**Cliffs.** Soil does not stay on a cliff: ground with forest floor, grass, meadow or scrub turns to rock where the slope,
+taken over about 12 m of the map, is above a limit that wanders between 40 and 50 degrees with a noise of 30 m. So the
+border is irregular and flatter ledges keep their floor. The trees of a steep forest stand on that rock. Ground that you
+painted, roads, beds, lots and settlement ground stay as they are; the report counts the cells (`cliff_cells`).
+
 **Altitude bands.** Which species grow depends on the real height: for a temperate climate beech, oak, ash, maple,
 birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch to 1800 m, a tree line of larch
 and spruce to 2000 m, a belt of dwarf pines to 2300 m, and nothing above. A cold climate has birch and spruce to
@@ -549,6 +554,7 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `followers_dropped_site` | where the line with the longest dropped part begins |
 | `line_gap_cells` | forest cells that closed over a line the build moved or left out |
 | `earthwork_cells` | ground cells that earthwork turned to rock or grass |
+| `cliff_cells` | ground cells of a cliff that turned to rock |
 | `density_measured_share` | the share of the forest cells whose tree cover is measured, 0 to 1; 0 without a tree cover file |
 | `density_by_source` | per listed tree cover file (by its path), the share of the forest cells where it is the first file with a measurement; counted before smoothing, so the shares need not add up to `density_measured_share` |
 | `tree_line_m` | the real height of the tree line of the bands, `null` for bands without trees |

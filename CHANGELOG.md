@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
 - **Forests grow on slopes of up to 60 degrees** instead of 45: at full density to 40 degrees, falling to a quarter at 60,
   or as dense as a tree cover file measures them. No big trees stand above 45 degrees. A `[[fill]]` of your own keeps its
   limits.
+- **Cliffs are rock**: forest floor, grass, meadow and scrub turn to rock above a slope of 40 to 50 degrees (the limit
+  wanders from place to place). The trees of a steep forest stand on that rock. `report.json` counts the cells
+  (`cliff_cells`).
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.

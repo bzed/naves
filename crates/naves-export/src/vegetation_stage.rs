@@ -33,6 +33,7 @@ use naves_core::vegetation::bands::{
     tree_line_m, with_tree_line,
 };
 use naves_core::vegetation::belt::split_belt;
+use naves_core::vegetation::cliffs::paint_cliffs;
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
     Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, plant_form,
@@ -77,6 +78,8 @@ pub struct VegetationGround {
     pub size_line_m: Option<f64>,
     /// The ground cells the earthwork turned to rock or grass.
     pub earthwork_cells: usize,
+    /// The ground cells of a cliff that turned to rock.
+    pub cliff_cells: usize,
     /// The forest cells that closed over a line the build moved or left out.
     pub line_gap_cells: usize,
 }
@@ -188,7 +191,7 @@ fn bands_and_tree_line(
 
 /// The ground under the vegetation (design 5.4 and 9): the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
 /// moved or dropped, the tree cover files read, and the forest floor painted; then rock or grass where the build moved the ground by half a metre
-/// or more (after the floor, so that the rock of a steep cut in a forest stays). Edited cells are never touched, and the
+/// or more (after the floor, so that the rock of a steep cut in a forest stays) and rock on cliffs. Edited cells are never touched, and the
 /// forest stays off the cells the user's ground edits cover with a class that is no forest (`edited`).
 ///
 /// # Errors
@@ -244,6 +247,9 @@ pub fn ground_for_vegetation(
     );
     // after the forest floor, which paints every forest cell: the rock of a steep cut stays
     let earthwork_cells = earthwork_ground(surfaces, &earth, input.heightmap);
+    // the outline stays, so that the trees of a steep wood stand on that rock
+    let seed = input.project.vegetation.seed;
+    let cliff_cells = paint_cliffs(surfaces, input.heightmap, seed);
     Ok(VegetationGround {
         forest: outline,
         earth,
@@ -254,6 +260,7 @@ pub fn ground_for_vegetation(
         tree_limit_m,
         size_line_m,
         earthwork_cells,
+        cliff_cells,
         line_gap_cells,
     })
 }
@@ -754,6 +761,7 @@ fn fill_report(
     built.report.followers_dropped_site = fills.worst_follower_drop.map(|(_, at)| at);
     built.report.line_gap_cells = p.ground.line_gap_cells;
     built.report.earthwork_cells = p.ground.earthwork_cells;
+    built.report.cliff_cells = p.ground.cliff_cells;
     built.report.tree_line_m = p.ground.tree_line.map(|(line, _)| line);
     built.report.tree_line_from = p.ground.tree_line.map(|(_, from)| from);
     built.report.tree_limit_m = p.ground.tree_limit_m;
