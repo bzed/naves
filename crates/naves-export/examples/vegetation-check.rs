@@ -70,7 +70,7 @@ struct Cell {
     drawn: SurfaceClass,
     /// The land cover calls it trees.
     wooded: bool,
-    /// Scrub of OpenStreetMap, or shrubs of the land cover where OpenStreetMap says nothing.
+    /// Scrub of OpenStreetMap or the land cover.
     scrub: bool,
     built: SurfaceClass,
     /// More than 10 m real above the mean of its surroundings.
@@ -79,16 +79,11 @@ struct Cell {
     cliff: bool,
 }
 
-impl Ground {
-    fn at(&self, at: At) -> &Cell {
-        let index = |v: f64| ((v / STEP_M).max(0.0) as usize).min(self.side - 1);
-        &self.cells[index(at.1) * self.side + index(at.0)]
-    }
-}
-
 /// A plant as built.
 struct Plant<'a> {
     at: At,
+    /// What the map says of its very place.
+    here: Cell,
     fill: &'a str,
     tags: Option<&'a TreeTags>,
 }
@@ -131,15 +126,26 @@ impl Means {
         }
     }
 
+    /// The mean around `at`, between those of the four vertices around it.
     fn at(&self, at: At) -> f64 {
-        let range = |v: f64| {
-            let i = ((v / self.cell_m).round().max(0.0) as usize).min(self.side - 1);
+        let (x, y) = (at.0 / self.cell_m, at.1 / self.cell_m);
+        let (x0, y0) = (x.floor().max(0.0), y.floor().max(0.0));
+        let (fx, fy) = ((x - x0).clamp(0.0, 1.0), (y - y0).clamp(0.0, 1.0));
+        let (c, r) = (x0 as usize, y0 as usize);
+        let south = self.around(c, r) * (1.0 - fx) + self.around(c + 1, r) * fx;
+        let north = self.around(c, r + 1) * (1.0 - fx) + self.around(c + 1, r + 1) * fx;
+        south * (1.0 - fy) + north * fy
+    }
+
+    fn around(&self, col: usize, row: usize) -> f64 {
+        let range = |i: usize| {
+            let i = i.min(self.side - 1);
             (
                 i.saturating_sub(self.reach),
                 (i + self.reach + 1).min(self.side),
             )
         };
-        let ((c0, c1), (r0, r1)) = (range(at.0), range(at.1));
+        let ((c0, c1), (r0, r1)) = (range(col), range(row));
         let sum = |r: usize, c: usize| self.sums[r * (self.side + 1) + c];
         (sum(r1, c1) - sum(r0, c1) - sum(r1, c0) + sum(r0, c0)) / ((r1 - r0) * (c1 - c0)) as f64
     }
@@ -152,7 +158,13 @@ fn steep_deg(hm: &Heightmap, at: At, reach_m: f64) -> f64 {
     x.hypot(y).atan().to_degrees()
 }
 
-fn ground_of(dir: &Path, project: &Project, out: &Generated) -> Result<Ground> {
+/// The cells of the counting grid, and the same for every one of `places`.
+fn ground_of(
+    dir: &Path,
+    project: &Project,
+    out: &Generated,
+    places: &[At],
+) -> Result<(Ground, Vec<Cell>)> {
     let sources = LoadedSources::open(project, dir, &|_| {})?;
     // the class that OpenStreetMap draws, grass where it draws none: decided on a level map, without the land cover
     let level = Heightmap {
@@ -164,44 +176,44 @@ fn ground_of(dir: &Path, project: &Project, out: &Generated) -> Result<Ground> {
         ..sources.as_sources()
     };
     let drawn: SurfaceGrid = build_surfaces(project, &level, &only)?.grid;
+    // ... and with the land cover, whose shrubs are drawn scrub too
+    let decided: SurfaceGrid = build_surfaces(project, &level, &sources.as_sources())?.grid;
     let hm = &out.heightmap;
     let map_m = f64::from(hm.size) * f64::from(hm.cell_m);
     let side = (map_m / STEP_M) as usize;
     let real = project.scale.height;
     let means = Means::new(hm, 120.0 * project.scale.horizontal);
-    let cells = (0..side)
+    let cell_at = |frame: Option<&MapGeo>, at: At| {
+        let sample = hm.sample(at.0, at.1);
+        let code = frame
+            .and_then(|f| f.to_geo(at.0, at.1).ok())
+            .and_then(|(lat, lon)| sources.land_cover.as_ref()?.class_code(lat, lon))
+            .unwrap_or(0);
+        let height = f64::from(sample.height);
+        Cell {
+            height: height / real,
+            slope: f64::from(sample.slope_deg()),
+            drawn: drawn.at(at.0, at.1),
+            wooded: matches!(code, 10 | 95),
+            scrub: decided.at(at.0, at.1) == SurfaceClass::Scrub,
+            built: out.surfaces.at(at.0, at.1),
+            crest: (height - means.at(at)) / real > 10.0,
+            cliff: steep_deg(hm, at, 6.0) > 50.0,
+        }
+    };
+    let frame = || MapGeo::new(project).ok();
+    let cells = (0..side * side)
         .into_par_iter()
-        .map(|row| {
-            let frame = MapGeo::new(project).ok();
-            (0..side)
-                .map(|col| {
-                    let at = ((col as f64 + 0.5) * STEP_M, (row as f64 + 0.5) * STEP_M);
-                    let sample = hm.sample(at.0, at.1);
-                    let code = frame
-                        .as_ref()
-                        .and_then(|f| f.to_geo(at.0, at.1).ok())
-                        .and_then(|(lat, lon)| sources.land_cover.as_ref()?.class_code(lat, lon))
-                        .unwrap_or(0);
-                    let drawn = drawn.at(at.0, at.1);
-                    let height = f64::from(sample.height);
-                    let built = out.surfaces.at(at.0, at.1);
-                    Cell {
-                        height: height / real,
-                        slope: f64::from(sample.slope_deg()),
-                        drawn,
-                        wooded: matches!(code, 10 | 95),
-                        scrub: drawn == SurfaceClass::Scrub
-                            || (code == 20 && drawn == SurfaceClass::Grass),
-                        built,
-                        crest: (height - means.at(at)) / real > 10.0,
-                        cliff: steep_deg(hm, at, 6.0) > 50.0,
-                    }
-                })
-                .collect::<Vec<_>>()
+        .map_init(frame, |frame, i| {
+            let at = |i: usize| (i as f64 + 0.5) * STEP_M;
+            cell_at(frame.as_ref(), (at(i % side), at(i / side)))
         })
-        .flatten()
         .collect();
-    Ok(Ground { side, cells })
+    let exact = places
+        .par_iter()
+        .map_init(frame, |frame, &at| cell_at(frame.as_ref(), at))
+        .collect();
+    Ok((Ground { side, cells }, exact))
 }
 
 /// Whether a mountain pine stands near, per cell of 1 m.
@@ -261,9 +273,8 @@ fn is_soft(class: SurfaceClass) -> bool {
 }
 
 fn print_figures(line: f64, plants: &[Plant<'_>], ground: &Ground, near: &Thickets) {
-    let count = |f: &dyn Fn(&Plant<'_>, &Cell) -> bool| {
-        plants.iter().filter(|p| f(p, ground.at(p.at))).count()
-    };
+    let count =
+        |f: &dyn Fn(&Plant<'_>, &Cell) -> bool| plants.iter().filter(|p| f(p, &p.here)).count();
     let (mut scrub, mut pine, mut soft) = (0, 0, 0);
     for (i, cell) in ground.cells.iter().enumerate() {
         let at = (
@@ -304,7 +315,7 @@ fn print_figures(line: f64, plants: &[Plant<'_>], ground: &Ground, near: &Thicke
                 && c.height >= line - 300.0
         };
         let mut by_fill: BTreeMap<&str, usize> = BTreeMap::new();
-        for p in plants.iter().filter(|p| here(p, ground.at(p.at))) {
+        for p in plants.iter().filter(|p| here(p, &p.here)) {
             *by_fill.entry(base_of(p.fill)).or_default() += 1;
         }
         println!("trees of size {size} on drawn rock from 300 m below the line up: {by_fill:?}");
@@ -340,9 +351,7 @@ fn print_slopes(plants: &[Plant<'_>], ground: &Ground) {
         let trees = |least: u8| {
             plants
                 .iter()
-                .filter(|p| {
-                    p.is_tree() && p.tags.is_some_and(|t| t.size >= least) && here(ground.at(p.at))
-                })
+                .filter(|p| p.is_tree() && p.tags.is_some_and(|t| t.size >= least) && here(&p.here))
                 .count() as f64
         };
         println!(
@@ -417,7 +426,7 @@ fn print_heights(plants: &[Plant<'_>], ground: &Ground, near: &Thickets) {
         } else {
             2
         };
-        stand.entry(band(ground.at(p.at).height)).or_default()[kind] += 1;
+        stand.entry(band(p.here.height)).or_default()[kind] += 1;
     }
     for (height, n) in counts {
         let ha = n[0] as f64 * STEP_M * STEP_M / 1.0e4;
@@ -446,7 +455,7 @@ fn print_heights(plants: &[Plant<'_>], ground: &Ground, near: &Thickets) {
     }
 }
 
-fn print_line(plants: &[Plant<'_>], ground: &Ground, from: At, to: At) {
+fn print_line(plants: &[Plant<'_>], from: At, to: At) {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let length = dx.hypot(dy);
     println!("\nplants within {BESIDE_LINE_M} m of the line, by 100 m of it");
@@ -458,7 +467,7 @@ fn print_line(plants: &[Plant<'_>], ground: &Ground, from: At, to: At) {
         if along < 0.0 || along > length || aside.abs() > BESIDE_LINE_M {
             continue;
         }
-        let cell = ground.at(p.at);
+        let cell = p.here;
         let what = p.tags.map_or_else(
             || "untagged".to_owned(),
             |t| format!("{:?} {} {}", t.kind, t.size, t.species),
@@ -519,11 +528,15 @@ fn main() -> Result<()> {
     steps.borrow_mut().push((Instant::now(), String::new()));
     let tags = project_tags(dir)?;
     let report = out.vegetation_report.as_ref().ok_or("no vegetation")?;
+    let places: Vec<At> = out.vegetation.iter().map(|o| (o.x, o.y)).collect();
+    let (ground, exact) = ground_of(dir, &project, &out, &places)?;
     let plants: Vec<Plant<'_>> = out
         .vegetation
         .iter()
-        .map(|o| Plant {
+        .zip(exact)
+        .map(|(o, here)| Plant {
             at: (o.x, o.y),
+            here,
             fill: o
                 .id
                 .as_ref()
@@ -532,7 +545,6 @@ fn main() -> Result<()> {
             tags: tags.get(&o.model.to_lowercase()),
         })
         .collect();
-    let ground = ground_of(dir, &project, &out)?;
     let near = Thickets::new(
         &plants,
         f64::from(out.heightmap.size) * f64::from(out.heightmap.cell_m),
@@ -567,7 +579,7 @@ fn main() -> Result<()> {
     print_slopes(&plants, &ground);
     print_heights(&plants, &ground, &near);
     if let Some((from, to)) = line {
-        print_line(&plants, &ground, from, to);
+        print_line(&plants, from, to);
     }
     let materials = climate_materials(project.climate, Some(&tools.dayz_server));
     let layers = build_layers(
