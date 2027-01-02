@@ -72,6 +72,7 @@ pub fn site(n: i64, at: Point, width: f64, depth: f64, tags: &[(&str, &str)]) ->
         tags: tags_of(tags),
         around: None,
         farmyard: None,
+        setting: naves_core::buildings::Setting::default(),
         inside: Vec::new(),
     }
 }

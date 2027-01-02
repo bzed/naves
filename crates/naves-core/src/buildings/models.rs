@@ -98,7 +98,7 @@ use rstar::RTree;
 use rstar::primitives::GeomWithData;
 
 use super::group::OUTBUILDING_KINDS;
-use super::read::{boxed, envelope};
+use super::read::{Tags, boxed, envelope};
 use super::{BuildingModel, Category, Group, GroupKind, Landuse, PalaceSize, Role, Site, Style};
 use crate::fill::rng::hash_of;
 use crate::flat::{Rect, push};
@@ -197,8 +197,6 @@ enum Says {
     /// A stable when large, else by the farm sizes.
     Farm,
 }
-
-type Tags = BTreeMap<String, String>;
 
 fn of_building(value: &str) -> Option<Says> {
     use Category as C;

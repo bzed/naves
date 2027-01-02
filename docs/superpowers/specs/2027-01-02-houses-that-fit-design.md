@@ -61,14 +61,18 @@ building whose tags name that purpose, never to fill a gap).
 
 | set | models |
 |---|---|
-| `timber` | 1w03, 1w04, 1w07_green, 1w08_brown, 1w10, 1w10_brown, 1w11, 1w12, 1w12_brown, 2w02, 2w03, 2w03_brown |
-| `painted` | 1w01, 1w01_red, 1w02, 1w03_yellow, 1w04_yellow, 1w05, 1w05_yellow, 1w08, 1w08_blue, 1w09, 1w09_yellow, 1w11_blue, 2w04, 2w04_blue, 2w04_yellow |
-| `red_roof` | 1w02_blue, 1w06, 1w06_blue, 1w07, 2w01, 2w01_yellow |
+| `timber` | 1w03, 1w04, 1w08_brown, 1w10, 1w10_brown, 1w11, 1w12, 1w12_brown, 2w02, 2w03, 2w03_brown |
+| `painted` | 1w01, 1w02, 1w05, 1w05_yellow, 1w08, 1w09, 1w09_yellow, 2w04, 2w04_yellow |
+| `red_roof` | 1w06, 1w07, 2w01 |
 | `masonry` | 1b01_pub, 2b01, 2b02, 2b03, 2b04 |
 | `town_a` orange cornice | 1f2, 1f3, 1f4, 2f2, 2f8, 2f9 |
 | `town_b` dark stone base | 2f3 to 2f7, 2f_corner |
 | `town_c` plain, shops | 1f1, 2f1, 3f1, 3f2, 5f, 1f_corner, 3f_corner1, 3f_corner2 |
 | `town_d` flat roofs, dry | 2c1, 2c2, 3c1 to 3c4, 4c1, 2c_corner*, 3c_corner* |
+
+Ten more colours of these houses (1w01_red, 1w02_blue, 1w03_yellow, 1w04_yellow, 1w06_blue, 1w07_green, 1w08_blue, 1w11_blue,
+2w01_yellow, 2w04_blue) are only in the archives of Sakhal. They are left out: a map of a temperate country must not need that
+DLC.
 
 **Villages and quarters.** A group of buildings is divided into quarters of about 60 houses (nearest neighbours, never
 across a large road or river). Each has a main set and one guest set for at most a quarter of its houses. The main set comes

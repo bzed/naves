@@ -40,7 +40,7 @@ use crate::game_files::GameFiles;
 use crate::mission::{PROTO_PATH, parse_loot_usage};
 
 /// Bumped when the models are read or judged differently, so that caches are rebuilt.
-const EPOCH: u32 = 7;
+const EPOCH: u32 = 8;
 /// How many models are read at a time.
 const CHUNK: usize = 60;
 /// A building is at most this long and wide.
@@ -443,6 +443,10 @@ fn read_model(
         weight: tag.weight.unwrap_or(1.0),
         storeys,
         palace: tag.palace,
+        set: tag.set,
+        places: tag.places.clone(),
+        climate: tag.climate,
+        purpose: tag.purpose,
         usage,
         loot: group.is_some(),
         archive: String::new(),

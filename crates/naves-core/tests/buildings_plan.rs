@@ -18,9 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_core::buildings::network::{Extent, StreetClass, apply, street_classes};
 use naves_core::buildings::{
     BUILDING_PRESET, BuildingId, BuildingModel, BuildingPlan, Built, Category, DropReason, Foot,
-    GAP_M, GROUP_M, Group, GroupKind, Landuse, ModelSet, PalaceSize, Part, PlanInput, ReadSites,
-    Role, Shape, SideId, Site, SkippedSites, Standing, Style, UserSite, UserSites, apart_m,
-    built_up_m2, category, feet, groups, groups_at, neighbours, palace, plan, provisional,
+    GAP_M, GROUP_M, Group, GroupKind, Landuse, ModelSet, PalaceSize, Part, PlanInput, Purpose,
+    ReadSites, Role, Shape, SideId, Site, SkippedSites, Standing, Style, UserSite, UserSites,
+    apart_m, built_up_m2, category, feet, groups, groups_at, neighbours, palace, plan, provisional,
     read_sites, roles, shorter, side_lengths, smaller, smaller_palace, stand_ins, touching,
     user_sites, vary, whole,
 };
@@ -462,6 +462,56 @@ fn the_land_around_and_what_is_inside() {
     assert_eq!(inside, ["bakery", "pharmacy"]);
     assert_eq!(read.sites[1].around, Some(Landuse::Residential));
     assert_eq!(read.sites[1].inside, []);
+}
+
+#[test]
+fn a_building_knows_the_forest_the_camp_the_fields_and_the_works_around_it() {
+    for scale in [1.0, 0.5] {
+        let mut map = Map::new(scale);
+        // in the forest, in its clearing near the edge, and far from it
+        map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+        map.house(2, (120.0, 0.0), 10.0, 8.0, HOUSE);
+        map.house(3, (600.0, 0.0), 10.0, 8.0, HOUSE);
+        map.house(20, (0.0, 0.0), 200.0, 200.0, &[("landuse", "forest")]);
+        // 90 m and 110 m from a field
+        map.house(4, (0.0, 890.0), 10.0, 8.0, HOUSE);
+        map.house(5, (0.0, -890.0), 10.0, 8.0, HOUSE);
+        map.house(21, (0.0, 1030.0), 400.0, 100.0, &[("landuse", "farmland")]);
+        map.house(22, (0.0, -1050.0), 400.0, 100.0, &[("landuse", "farmland")]);
+        // on a camp site and in a quarry
+        map.house(6, (1500.0, 0.0), 10.0, 8.0, HOUSE);
+        map.house(23, (1500.0, 0.0), 90.0, 90.0, &[("tourism", "camp_site")]);
+        map.house(7, (-1500.0, 0.0), 10.0, 8.0, HOUSE);
+        map.house(24, (-1500.0, 0.0), 90.0, 90.0, &[("landuse", "quarry")]);
+        // a building says nothing of the ones in its outline
+        map.house(
+            25,
+            (600.0, 0.0),
+            60.0,
+            60.0,
+            &[("building", "roof"), ("power", "plant")],
+        );
+        let read = map.read();
+        let of = |f: &dyn Fn(&Site) -> bool| {
+            (read.sites.iter().filter(|site| f(site)))
+                .map(|site| site.id)
+                .collect::<Vec<_>>()
+        };
+        let ways = |ids: &[i64]| {
+            ids.iter()
+                .map(|&id| BuildingId::Way(id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(&|s| s.setting.forest), ways(&[1, 2]), "{scale}");
+        assert_eq!(of(&|s| s.setting.farmed), ways(&[4]), "{scale}");
+        assert_eq!(of(&|s| s.setting.camp), ways(&[6]), "{scale}");
+        assert_eq!(
+            of(&|s| !s.setting.purposes.is_empty()),
+            ways(&[7]),
+            "{scale}"
+        );
+        assert_eq!(read.sites[6].setting.purposes, [Purpose::Quarry]);
+    }
 }
 
 fn roles_of(map: &Map) -> Vec<Role> {
@@ -1149,6 +1199,10 @@ fn model(path: &str, category: Category, width: f64, depth: f64) -> BuildingMode
         weight: 1.0,
         storeys: 1,
         palace: None,
+        set: None,
+        places: Vec::new(),
+        climate: None,
+        purpose: None,
         usage: Vec::new(),
         loot: false,
         archive: "a.pbo".to_string(),

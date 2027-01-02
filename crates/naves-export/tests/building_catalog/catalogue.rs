@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use naves_core::buildings::{BuildingModel, Category, PalaceSize, Style, neighbours};
+use naves_core::buildings::{
+    BuildingModel, Category, HouseSet, ModelClimate, PalaceSize, PlaceKind, Purpose, Style,
+    neighbours,
+};
 use naves_export::building_catalog::{
     BuildingCatalog, BuildingCatalogError, is_building, is_house, parse_tags,
 };
@@ -684,6 +687,11 @@ fn bad_entries_of_the_tag_file_name_the_line() {
         ("[model.'a.p3d']\nweight = 1\nfloor = 5.1\n", 3),
         ("[model.'a.p3d']\nfloor = nan\n", 2),
         ("[model.'a.p3d']\nfloor = -inf\n", 2),
+        ("[model.'a.p3d']\nset = \"wood\"\n", 2),
+        ("[model.'a.p3d']\nplaces = [\"moon\"]\n", 2),
+        ("[model.'a.p3d']\nplaces = []\n", 2),
+        ("[model.'a.p3d']\nclimate = \"wet\"\n", 2),
+        ("[model.'a.p3d']\npurpose = \"tea\"\n", 2),
         (
             "[model.'a.p3d']\nentrances = [{ at = [0.0, 0.0], dir = [0.0, 0.0], width = 1.0 }]\n",
             2,
@@ -834,6 +842,53 @@ fn the_palace_of_a_tag_is_in_the_catalogue() {
         parse_tags(&bad),
         Err(BuildingCatalogError::Tags { line: 2, .. })
     ));
+}
+
+#[test]
+fn the_look_and_the_place_of_a_tag_are_in_the_catalogue() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    let plain = install.open("");
+    assert_eq!(only(&plain).set, None);
+    assert_eq!(only(&plain).places, []);
+    assert_eq!(only(&plain).climate, None);
+    assert_eq!(only(&plain).purpose, None);
+    let tags = format!(
+        "[model.'{HOUSE}']\nset = \"red_roof\"\nplaces = [\"mountain\", \"forest\", \"mountain\"]\n\
+         climate = \"dry\"\npurpose = \"fuel\"\n"
+    );
+    let catalog = install.open(&tags);
+    let model = only(&catalog);
+    assert_eq!(model.set, Some(HouseSet::RedRoof));
+    // in one order, each once
+    assert_eq!(model.places, [PlaceKind::Forest, PlaceKind::Mountain]);
+    assert_eq!(model.climate, Some(ModelClimate::Dry));
+    assert_eq!(model.purpose, Some(Purpose::Fuel));
+}
+
+#[test]
+fn every_set_has_models_and_the_models_of_one_thing_are_no_house() {
+    let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
+    for set in [
+        HouseSet::Timber,
+        HouseSet::Painted,
+        HouseSet::RedRoof,
+        HouseSet::Masonry,
+        HouseSet::TownA,
+        HouseSet::TownB,
+        HouseSet::TownC,
+    ] {
+        let models = tags.models.values().filter(|tag| tag.set == Some(set));
+        assert!(models.count() >= 3, "{}", set.id());
+    }
+    for (path, tag) in &tags.models {
+        assert!(tag.set.is_none() || tag.purpose.is_none(), "{path}");
+        // the huts of a holiday camp stand in the open only (maintainer: no hunting cabins in towns)
+        if path.contains("camp_house") {
+            assert!(!tag.places.is_empty(), "{path}");
+            assert!(!tag.places.contains(&PlaceKind::Village), "{path}");
+            assert!(!tag.places.contains(&PlaceKind::Town), "{path}");
+        }
+    }
 }
 
 #[test]

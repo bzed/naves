@@ -16,6 +16,7 @@ mod face;
 mod findings;
 mod ground;
 mod group;
+mod look;
 mod models;
 pub mod network;
 mod place;
@@ -48,6 +49,7 @@ pub use ground::{
     ROAD_HOLD_M, SEA_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground, move_max_m, pads_moved,
 };
 pub use group::{GROUP_M, Group, GroupKind, Role, apart_m, groups, groups_at, roles};
+pub use look::{HouseSet, ModelClimate, PlaceKind, Purpose, purposes};
 pub use models::{
     LANDMARK_MOST, LEAST_OF_REAL, MOST_OF_REAL, ModelSet, Part, Standing, category, fits,
     neighbours, palace, provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary,
@@ -55,7 +57,7 @@ pub use models::{
 };
 pub use place::{Behind, Build, Built, GroupItem, NoPlace, last_resort, place_group};
 pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
-pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
+pub use read::{Landuse, ReadSites, Setting, Site, SkippedSites, read_sites};
 pub use report::{BuildingReport, ReportInput, report};
 pub use rows::{Front, NoStand, RowHouse, RowItem, Stand, front, places, row};
 pub use sides::{Foot, SideId, feet, side_lengths};
@@ -323,6 +325,18 @@ pub struct BuildingModel {
     /// The part it can play in a palace.
     #[serde(default)]
     pub palace: Option<PalaceSize>,
+    /// The houses it goes with.
+    #[serde(default)]
+    pub set: Option<HouseSet>,
+    /// The places it may stand in; none for all.
+    #[serde(default)]
+    pub places: Vec<PlaceKind>,
+    /// The climate it is made for; none for all.
+    #[serde(default)]
+    pub climate: Option<ModelClimate>,
+    /// The one thing it is made for.
+    #[serde(default)]
+    pub purpose: Option<Purpose>,
     /// The loot usages of its class in `mapgroupproto.xml`, in the order of the file.
     pub usage: Vec<String>,
     /// Whether the mission spawns loot in it: its class is a group of `mapgroupproto.xml`.

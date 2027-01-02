@@ -16,7 +16,7 @@
 //! `cargo run --release -p naves-export --example building-check sides <project dir>`
 //! `cargo run --release -p naves-export --example building-check rows <project dir>`
 //! `cargo run --release -p naves-export --example building-check town-heights <project dir> [picture dir]`
-//! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>] [--place <name or x,y>]...`
+//! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>] [--choices <file>] [--place <name or x,y>]...`
 //!
 //! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
 //! buildings, the power lines and the vegetation on, and the figures of the driveways that end at a wall, the wires over
@@ -81,13 +81,16 @@
 //! villages, without a goal), how many of the main buildings beside a small street are square to it and how many do
 //! not turn their back to it, the seconds of `place`, how many of the buildings near a road in reality stand 5, 10 and
 //! 20 m further from every road as built than in reality, and how many short dead ends lead to a building in reality and
-//! to none in the game. A figure that misses is printed with its cause: what was
+//! to none in the game. Then the figures of the houses that fit (design 2027-01-02): models made for one thing that stand
+//! for another, the huts of the mountains with a model of their own, the camp houses among other buildings, and the
+//! dwellings with the houses of three sets and more around them. A figure that misses is printed with its cause: what was
 //! dropped and why, how far the buildings moved, and which part of the rules placed them. With a picture dir it writes
 //! pictures from above (SVG, and PNG where a converter is there) of the places named with `--place`, or of the largest
 //! ones, and of the best and the worst village: the roads, water, rails and lots as built, the houses filled by the
 //! part that placed them with a mark at every entrance, and the buildings that do not stand as outlines — the ones
-//! the choice left out in the colour of the reason, the ones it never took light and thin. Nothing is written to the
-//! project.
+//! the choice left out in the colour of the reason, the ones it never took light and thin. `--choices` writes a line for
+//! every chosen building to a file, with tabs: id, kind of group, number of the group, role, category, length and width,
+//! the model the plan chose, the one that stands (empty without one) and the tags. Nothing is written to the project.
 //!
 //! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
 //! edits, and without the DayZ tools) and prints how many there are, what is left out, the groups and roles, and every
@@ -142,12 +145,12 @@ use naves_core::buildings::network::{
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
-    DropReason, EarthReport, Fault, FindingsInput, GROUP_M, Ground, Group, GroupKind, MOVE_MAX_M,
-    ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites,
-    Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2, category,
-    centre_at, check, check_built, findings, fits, footprint, groups, groups_at, held_ground,
-    name_of, pads_moved, place, plan, provisional, read_sites, roles, shorter, smaller, stand_ins,
-    touching, whole, zero_at,
+    DropReason, EarthReport, Fault, FindingsInput, GROUP_M, Ground, Group, GroupKind, HouseSet,
+    MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, PlaceKind, Placed, PlacedBuilding,
+    PlanInput, Purpose, ReadSites, Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw,
+    built_up_m2, category, centre_at, check, check_built, findings, fits, footprint, groups,
+    groups_at, held_ground, name_of, pads_moved, place, plan, provisional, purposes, read_sites,
+    roles, shorter, smaller, stand_ins, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -184,7 +187,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>] [--place <name or x,y>]...";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>] [--choices <file>] [--place <name or x,y>]...";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -192,6 +195,16 @@ const OFF_LINE_M: f64 = 4.0;
 const BARE_M: f64 = 10.0;
 /// Up to so many of the worst places are printed for each build; the dump has them all.
 const WORST: usize = 15;
+
+/// A camp house with four other buildings this near, in map metres, stands among houses.
+const CAMP_ALONE_M: f64 = 100.0;
+/// Under this share of the dwellings, in percent, may have houses of three sets and more around them.
+const MIXED_PCT: f64 = 10.0;
+
+/// Keys of tags, by their start, that say nothing of what a building is.
+const QUIET_TAGS: [&str; 9] = [
+    "addr", "contact", "name", "note", "phone", "ref", "source", "website", "wiki",
+];
 
 /// A rise of the findings of a rule by more than this share is to be looked into.
 const LOOK_INTO: f64 = 0.05;
@@ -850,14 +863,21 @@ fn main() -> Result<()> {
     if command == "judge" {
         let mut pictures: Option<PathBuf> = None;
         let mut names: Vec<String> = Vec::new();
+        let mut choices: Option<PathBuf> = None;
         while let Some(option) = args.next() {
             match option.as_str() {
                 "--pictures" => pictures = args.next().map(PathBuf::from),
+                "--choices" => choices = args.next().map(PathBuf::from),
                 "--place" => names.extend(args.next()),
                 other => return Err(format!("{USAGE}\nno option {other}").into()),
             }
         }
-        return judge(Path::new(&dir), pictures.as_deref(), &names);
+        return judge(
+            Path::new(&dir),
+            pictures.as_deref(),
+            choices.as_deref(),
+            &names,
+        );
     }
     if command != "streets" {
         return Err(USAGE.into());
@@ -4759,6 +4779,17 @@ impl Figure {
         }
     }
 
+    /// A share that must be under `goal` percent.
+    fn at_most(name: impl Into<String>, part: usize, all: usize, goal: f64) -> Figure {
+        let percent = share_of(part, all);
+        Figure {
+            name: name.into(),
+            value: format!("{part} of {all} = {percent:.0} %"),
+            goal: format!("under {goal:.0} %"),
+            met: Some(percent < goal),
+        }
+    }
+
     /// A figure that must be at most `goal` seconds.
     fn at_most_s(name: impl Into<String>, seconds: f64, goal: f64) -> Figure {
         Figure {
@@ -5943,6 +5974,226 @@ fn by_the_user(object: &PlacedObject, replaced: &BTreeMap<&ObjectId, &str>) -> b
     }
 }
 
+/// A building that stands, for the figures of the look.
+struct Stands<'a> {
+    site: &'a Site,
+    model: &'a BuildingModel,
+    at: Point,
+}
+
+/// The `count` of `all` nearest to `of` with their distances, `of` itself left out.
+fn nearest<'s, 'a>(
+    all: &[&'s Stands<'a>],
+    of: &Stands<'a>,
+    count: usize,
+) -> Vec<(f64, &'s Stands<'a>)> {
+    let mut found: Vec<(f64, &Stands<'a>)> = (all.iter())
+        .filter(|one| one.site.id != of.site.id)
+        .map(|one| ((one.at.0 - of.at.0).hypot(one.at.1 - of.at.1), *one))
+        .collect();
+    found.sort_by(|a, b| (a.0.total_cmp(&b.0)).then(a.1.site.id.cmp(&b.1.site.id)));
+    found.truncate(count);
+    found
+}
+
+/// Whether the building is a hut of the mountains by its tags.
+fn is_mountain_hut(site: &Site) -> bool {
+    std::iter::once(&site.tags).chain(&site.inside).any(|tags| {
+        matches!(
+            tags.get("tourism").map(String::as_str),
+            Some("alpine_hut" | "wilderness_hut")
+        )
+    })
+}
+
+/// The figures of the houses that fit their place and each other (design 2027-01-02, parts 1 and 2).
+fn look_figures(
+    sites: &[Site],
+    index: &BTreeMap<BuildingId, usize>,
+    built: &BuildingsBuilt,
+    by_path: &BTreeMap<&str, &BuildingModel>,
+) -> Vec<Judged> {
+    let all: Vec<Stands<'_>> = built
+        .buildings
+        .iter()
+        .filter(|building| building.slot == 0)
+        .filter_map(|building| {
+            Some(Stands {
+                site: sites.get(*index.get(&building.id)?)?,
+                model: by_path.get(building.model.as_str())?,
+                at: building.at,
+            })
+        })
+        .collect();
+    let all: Vec<&Stands<'_>> = all.iter().collect();
+    let mut figures = purpose_figures(&all);
+    figures.extend(hut_figures(&all));
+    figures.push(set_figure(&all));
+    figures.push(Figure::plain("buildings that stand", all.len().to_string()));
+    (figures.into_iter())
+        .map(|figure| Judged { figure, about: &[] })
+        .collect()
+}
+
+/// The models made for one thing that stand for another.
+fn purpose_figures(all: &[&Stands<'_>]) -> Vec<Figure> {
+    let mut by_model: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut radio, mut other) = (0_usize, 0_usize);
+    for one in all {
+        match one.model.purpose {
+            Some(purpose) if !purposes(one.site).contains(&purpose) => {
+                *by_model.entry(file_name(one.model)).or_default() += 1;
+                if purpose == Purpose::Radio {
+                    radio += 1;
+                } else {
+                    other += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    println!("\nmodels made for one thing that stand for another: {by_model:?}");
+    vec![
+        Figure::none_of("radio stations that are none", radio),
+        Figure::none_of(
+            "other models made for one thing that stand for another",
+            other,
+        ),
+    ]
+}
+
+/// The huts of the mountains, and the camp houses among other buildings.
+fn hut_figures(all: &[&Stands<'_>]) -> Vec<Figure> {
+    let huts: Vec<&&Stands<'_>> = all.iter().filter(|one| is_mountain_hut(one.site)).collect();
+    let fits_a_hut = |one: &Stands<'_>| {
+        one.model.category == Category::Hut || one.model.set == Some(HouseSet::Timber)
+    };
+    for one in &huts {
+        println!(
+            "  the hut {} of {:.0} m2 is {}{}",
+            name_of(one.site.id),
+            one.site.area_m2,
+            file_name(one.model),
+            if fits_a_hut(one) {
+                ""
+            } else {
+                ", which is none"
+            }
+        );
+    }
+    let crowded = (all.iter())
+        .filter(|one| one.model.places.contains(&PlaceKind::Camp) && !one.site.setting.camp)
+        .filter(|one| {
+            let fourth = nearest(all, one, 4);
+            fourth
+                .get(3)
+                .is_some_and(|(away_m, _)| *away_m <= CAMP_ALONE_M)
+        })
+        .count();
+    let mut figures = vec![Figure::none_of(
+        "camp houses off a camp site with four buildings or more within 100 m",
+        crowded,
+    )];
+    if !huts.is_empty() {
+        figures.push(Figure::at_least(
+            "huts of the mountains that stand as a hut or a wooden house",
+            huts.iter().filter(|one| fits_a_hut(one)).count(),
+            huts.len(),
+            100.0,
+        ));
+    }
+    figures
+}
+
+/// The dwellings with the houses of three sets and more around them.
+fn set_figure(all: &[&Stands<'_>]) -> Figure {
+    let dwellings: Vec<&Stands<'_>> = (all.iter().copied())
+        .filter(|one| one.model.set.is_some())
+        .collect();
+    let mixed = (dwellings.iter())
+        .filter(|one| {
+            let sets: BTreeSet<Option<HouseSet>> = (nearest(&dwellings, one, 5).iter())
+                .map(|(_, other)| other.model.set)
+                .collect();
+            sets.len() >= 3
+        })
+        .count();
+    let mut by_set: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+    for one in &dwellings {
+        let of_set = by_set
+            .entry(one.model.set.map_or("", HouseSet::id))
+            .or_default();
+        *of_set.entry(file_name(one.model)).or_default() += 1;
+    }
+    println!("the dwellings that stand, by set and model:");
+    for (set, models) in by_set {
+        println!(
+            "  {set:<9} {:>5}  {models:?}",
+            models.values().sum::<usize>()
+        );
+    }
+    Figure::at_most(
+        "dwellings whose 5 nearest are of 3 sets or more",
+        mixed,
+        dwellings.len(),
+        MIXED_PCT,
+    )
+}
+
+/// Writes what every chosen building is and became to `file`, a line for each (see `--choices`).
+fn write_choices(
+    file: &Path,
+    plan: &BuildingPlan<'_>,
+    sites: &[Site],
+    kind_of: &[Option<GroupKind>],
+    built: &BuildingsBuilt,
+) -> Result<()> {
+    let standing: BTreeMap<BuildingId, &str> = (built.buildings.iter())
+        .filter(|building| building.slot == 0)
+        .map(|building| (building.id, building.model.as_str()))
+        .collect();
+    let mut text = String::new();
+    for one in plan.chosen.iter().flatten() {
+        let Some(site) = sites.get(one.site) else {
+            continue;
+        };
+        let (long, short) = size(site.rect.half);
+        let chosen = match &one.built {
+            Some(Built::Model(model)) => file_name(model).to_string(),
+            Some(Built::Palace(parts)) => format!("a palace of {}", parts.len()),
+            None => String::new(),
+        };
+        let stands = standing.get(&site.id).copied().unwrap_or_default();
+        let said = |tags: &BTreeMap<String, String>| {
+            (tags.iter())
+                .filter(|(key, _)| !QUIET_TAGS.iter().any(|quiet| key.starts_with(quiet)))
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let tags: Vec<String> = (std::iter::once(said(&site.tags)))
+            .chain(
+                site.inside
+                    .iter()
+                    .map(|inside| format!("inside: {}", said(inside))),
+            )
+            .collect();
+        writeln!(
+            text,
+            "{}\t{}\t{}\t{:?}\t{}\t{long:.1} x {short:.1}\t{chosen}\t{}\t{}",
+            name_of(site.id),
+            kind_name(kind_of.get(one.site).copied().flatten()),
+            one.group,
+            one.role,
+            one.category.id(),
+            stands.rsplit('\\').next().unwrap_or_default(),
+            tags.join(" | ")
+        )?;
+    }
+    std::fs::write(file, text)?;
+    Ok(())
+}
+
 /// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
 /// them, one table of figures against what design 8 wants, one line for every town and every village, the split of
 /// every figure that misses, and with a picture dir the pictures from above.
@@ -5953,7 +6204,12 @@ fn by_the_user(object: &PlacedObject, replaced: &BTreeMap<&ObjectId, &str>) -> b
     clippy::too_many_lines,
     reason = "a developer tool: one measurement of a whole map in one place"
 )]
-fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
+fn judge(
+    dir: &Path,
+    pictures: Option<&Path>,
+    choices: Option<&Path>,
+    names: &[String],
+) -> Result<()> {
     let project = Project::load(dir)?;
     let tools = Tools::locate()?;
     let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
@@ -6457,6 +6713,7 @@ fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
         ),
         about: &[],
     });
+    judged.extend(look_figures(sites, &index, &built, &by_path));
     let after_rules = "the map after the rules of 6.6";
     print_dense(
         "the towns, streets and paths",
@@ -6532,6 +6789,9 @@ fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
                 &index,
             );
         }
+    }
+    if let Some(choices) = choices {
+        write_choices(choices, plan, sites, &kind_of, &built)?;
     }
     if let Some(pictures) = pictures {
         write_towns(
@@ -7210,6 +7470,7 @@ mod tests {
             tags: BTreeMap::new(),
             around: None,
             farmyard: None,
+            setting: naves_core::buildings::Setting::default(),
             inside: Vec::new(),
         };
         (build_graph(&features), vec![site], around)

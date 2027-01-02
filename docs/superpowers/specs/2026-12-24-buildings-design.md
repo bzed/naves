@@ -104,6 +104,8 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
   `special` (never chosen by itself).
 - **Tag file**: `crates/naves-export/data/buildings.toml`, written by us, keyed by the model path in lower case. It sets the category, style and
   weight, corrects entrances, floor, storeys and "can be entered" where the geometry gets them wrong, and excludes models. It holds names and our numbers only.
+  It also says which houses go together (`set`), where a model may stand (`places`, `climate`) and the one thing it is made for (`purpose`):
+  `2027-01-02-houses-that-fit-design.md`, parts 1 and 2.
 - **Damaged and snow variants** (`_dam`, `_snow`) are excluded by a rule on the name.
 - Models without a tag still work through the rules. A model whose category is unclear is `special`.
 - **Check by eye**: a developer tool renders all chosen models from above with their entrances drawn in, on one sheet. The sheet is looked at once per
