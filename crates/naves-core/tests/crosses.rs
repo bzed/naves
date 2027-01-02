@@ -917,7 +917,7 @@ fn plants_keep_off_a_cross_where_the_user_put_it() {
     assert!(kept(&first, (cross.x + 1.0, cross.y)));
     assert!(kept(&moved, (601.0, 620.0)), "its new place");
     assert!(!kept(&moved, (cross.x + 1.0, cross.y)), "its old place");
-    assert!(with(Override::Deleted).kept.is_empty());
+    assert_eq!(with(Override::Deleted).kept, [] as [KeptShape; 0]);
 }
 
 #[test]
