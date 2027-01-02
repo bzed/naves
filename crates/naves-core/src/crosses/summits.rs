@@ -46,6 +46,8 @@ pub(super) struct Planned {
     pub shown: bool,
     /// Whether it is one of the summits that may get a tall cross.
     pub tall: bool,
+    /// Whether it is a cross point that belongs to no summit: it stands where it is mapped, not at the highest place.
+    pub own_place: bool,
     /// The `height` tag of the summit, if it has one.
     pub height: Option<String>,
 }
@@ -265,8 +267,9 @@ fn common(wanted: &Wanted, shown: &[usize]) -> bool {
 }
 
 /// The summits that may get a cross the data does not show, in the order of the elements: named and prominent, and
-/// of two nearer than the ring only the higher one (of two of the same height the lower id).
-fn assumed(wanted: &Wanted, height_scale: f64, horizontal: f64) -> Vec<usize> {
+/// of two nearer than the ring only the higher one (of two of the same height the lower id). None beside a summit whose
+/// cross the data shows (`shown`), whichever of them is higher.
+fn assumed(wanted: &Wanted, shown: &[usize], height_scale: f64, horizontal: f64) -> Vec<usize> {
     let candidates: Vec<usize> = wanted
         .peaks
         .iter()
@@ -277,6 +280,13 @@ fn assumed(wanted: &Wanted, height_scale: f64, horizontal: f64) -> Vec<usize> {
         .map(|(index, _)| index)
         .collect();
     let spacing = RING_REAL_M * horizontal;
+    let beside_a_shown_one = |mine: usize| {
+        let at = |index: usize| wanted.peaks.get(index).map(|peak| peak.at);
+        at(mine).is_some_and(|mine| {
+            (shown.iter().filter_map(|&other| at(other)))
+                .any(|other| (other.0 - mine.0).hypot(other.1 - mine.1) < spacing)
+        })
+    };
     let heights: Vec<(f64, i64, usize)> = candidates
         .iter()
         .filter_map(|&index| {
@@ -289,6 +299,9 @@ fn assumed(wanted: &Wanted, height_scale: f64, horizontal: f64) -> Vec<usize> {
     candidates
         .into_iter()
         .filter(|&mine| {
+            if beside_a_shown_one(mine) {
+                return false;
+            }
             let Some(&(my_height, my_id, _)) = heights.iter().find(|(_, _, i)| *i == mine) else {
                 return false;
             };
@@ -357,7 +370,7 @@ pub(super) fn plan(input: &CrossInput<'_>) -> Option<Plan> {
     let shown_at = shown(&wanted, &pointed);
     let tall_at = tallest(&wanted);
     let assumed_at = if common(&wanted, &shown_at) {
-        assumed(&wanted, height_scale, horizontal)
+        assumed(&wanted, &shown_at, height_scale, horizontal)
     } else {
         Vec::new()
     };
@@ -378,6 +391,7 @@ pub(super) fn plan(input: &CrossInput<'_>) -> Option<Plan> {
             at: peak.at,
             shown: is_shown,
             tall: tall_at.contains(&index) && peak.over(EXALTED_REAL_M * height_scale),
+            own_place: false,
             height,
         });
     }
@@ -391,6 +405,7 @@ pub(super) fn plan(input: &CrossInput<'_>) -> Option<Plan> {
             at: *at,
             shown: true,
             tall: false,
+            own_place: true,
             height: height.clone(),
         });
     }

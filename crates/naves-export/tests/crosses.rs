@@ -393,7 +393,7 @@ fn without_the_model_no_cross_of_that_kind_is_built_and_the_build_says_so_once()
         generated
             .warnings
             .iter()
-            .any(|w| w.starts_with("no crosses are built:")),
+            .any(|w| w.starts_with("no summit crosses are built:")),
         "{:?}",
         generated.warnings
     );

@@ -13196,8 +13196,13 @@ pub(crate) fn generate_in_pool(
         if models != Models::ALL {
             let missing = missing(models);
             warnings.push(format!(
-                "no crosses are built: {} of their models is not in the DayZ Server install (set DAYZ_SERVER or \
+                "no {} are built: the DayZ Server install does not have all of {} (set DAYZ_SERVER or \
                  Settings, External tools)",
+                match (models.summit, models.wayside) {
+                    (false, false) => "crosses",
+                    (false, true) => "summit crosses",
+                    _ => "wayside crosses and shrines",
+                },
                 missing.join(", ")
             ));
         }

@@ -18,8 +18,8 @@ A `natural=peak` gets one when OpenStreetMap says so, and a `man_made=cross` poi
 
 A summit that says nothing gets a cross only where crosses are common in the data of this map: at least five summits
 show one, and they are at least a tenth of the named summits. And only a summit that has a `name`, that is prominent (its
-place stands 30 m or more over the mean height of the ring of 300 m around it) and that is not shadowed by a higher
-summit within 300 m. There is no list of countries or regions: the data of the map decides. A map of a region where
+place stands 30 m or more over the mean height of the ring of 300 m around it) and that has no higher summit and none
+with a cross of its own within 300 m. There is no list of countries or regions: the data of the map decides. A map of a region where
 nobody maps summit crosses gets none it does not show.
 
 `summit:cross=no` says there is no cross, and a `man_made=cross` near such a summit is not its cross: it stands where it
@@ -28,11 +28,12 @@ is mapped, on its own.
 ## Where a cross stands
 
 A summit cross stands at the highest place of the built terrain within 60 m of the mapped place, but not on or within
-4 m of a road, a rail bed, a building, a water bank or a lot. A summit whose highest places are all taken gets no cross,
+4 m of a road, a rail bed, a building, a water bank or a lot, and not on a path. A `man_made=cross` that belongs to no
+summit stands where it is mapped, or at the nearest free place. A summit whose highest places are all taken gets no cross,
 and the report counts it.
 
 A wayside cross or shrine stands where it is mapped. One that stands on a road or a path moves 1.5 m beside its edge and
-faces it; one that cannot step beside it within 15 m is left out and counted. It is not built inside a building or in
+faces it, on the other side where its own is taken by another road or a railway; one that cannot step beside it within 15 m is left out and counted. It is not built inside a building or in
 water. A cross or shrine drawn as a `building` belongs to the [buildings](buildings.md), not here.
 
 ## How big, and which way it faces

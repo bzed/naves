@@ -14,13 +14,14 @@
 //! [`COMMON_LEAST`] summits have one (by tag or by a point), and they are at least [`COMMON_SHARE`] of the named
 //! summits. And only a summit that has a name and is prominent (its place stands [`PROMINENT_REAL_M`] real metres
 //! over the mean height of the ring of [`RING_REAL_M`] around it); of two such summits nearer than
-//! [`RING_REAL_M`] only the higher one. There is no list of countries: the data of the map decides.
+//! [`RING_REAL_M`] only the higher one, and none that near to a summit whose cross the data shows. There is no list of countries: the data of the map decides.
 //!
 //! # Where
 //!
-//! At the highest place of the built terrain within [`SEARCH_REAL_M`] real metres of the mapped place, but not on or
-//! within [`KEEP_M`] metres of a road, a rail bed, a building, a water bank or a lot; a cross that finds no place is
-//! left out and counted.
+//! At the highest place of the built terrain within [`SEARCH_REAL_M`] real metres of the mapped summit, but not on or
+//! within [`KEEP_M`] metres of a road, a rail bed, a building, a water bank or a lot, and not on a path; a cross that
+//! finds no place is left out and counted. A `man_made=cross` that belongs to no summit stands where it is mapped, or
+//! at the free place nearest to it.
 //!
 //! A wayside cross or shrine (`historic=wayside_cross`, `historic=wayside_shrine`) stands where it is mapped; one
 //! that stands on a road or a path moves [`BESIDE_M`] metres beside its edge, at most [`AWAY_M`] metres from the
@@ -58,7 +59,7 @@ pub use models::{ALL as CROSS_MODELS, CrossModel, SUMMIT_CROSS, WAYSIDE_MODELS, 
 pub use report::CrossReport;
 pub use size::{LEAST_M, SANE_HEIGHT_M, SEEDED_MOST_M, TALL_LEAST_M, TALL_MOST_M};
 
-/// Whether the crosses stage runs in a build. On since 2026-01-04 (maintainer decision): most mountains of Europe
+/// Whether the crosses stage runs in a build. On since 2027-01-02 (maintainer decision): most mountains of Europe
 /// have a summit cross.
 pub const CROSSES_ENABLED: bool = true;
 
@@ -161,7 +162,6 @@ pub struct CrossBuilt {
 pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
     let mut report = CrossReport::default();
     let mut objects: Vec<(PlacedObject, Seat)> = Vec::new();
-    let mut kept: Vec<KeptShape> = Vec::new();
     let Some(plan) = summits::plan(input) else {
         return CrossBuilt::default();
     };
@@ -170,7 +170,8 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
         let model = &SUMMIT_CROSS;
         let height_m = size::height_m(input, cross.height.as_deref(), &cross.feature, cross.tall);
         let scale = height_m / model.height();
-        let Some(at) = place::highest_free(input, &grid, cross.at, model.shape, scale) else {
+        let from = (cross.at, cross.own_place);
+        let Some(at) = place::free_place(input, &grid, from, model.shape, scale) else {
             report.left_out += 1;
             continue;
         };
@@ -191,7 +192,6 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
                 tilt: Tilt::default(),
             },
         ));
-        kept.push(kept_shape(model.shape, at, yaw, scale));
         if cross.shown {
             report.summit_shown += 1;
         } else {
@@ -222,19 +222,28 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
                 tilt: Tilt::default(),
             },
         ));
-        kept.push(kept_shape(model.shape, found.at, found.yaw, 1.0));
         match wayside.kind {
             summits::WaysideKind::Cross => report.wayside_cross += 1,
             summits::WaysideKind::Shrine => report.wayside_shrine += 1,
         }
     }
     let edited = apply_cross_edits(&objects, input.edits, input.heightmap);
+    let kept = edited.objects.objects.iter().filter_map(kept_of).collect();
     CrossBuilt {
         objects: edited.objects.clone(),
         kept,
         report,
         edited,
     }
+}
+
+/// What plants and rocks keep off of `object` after the user's edits: a cross where it stands now, and whatever the user
+/// put in the place of one. `None` for the stones at the feet.
+fn kept_of(object: &PlacedObject) -> Option<KeptShape> {
+    let model = cross_model(&object.model);
+    let is_one = model.is_some() || object.id.as_ref().is_some_and(|id| id.slot == 0);
+    let shape = model.unwrap_or(&SUMMIT_CROSS).shape;
+    is_one.then(|| kept_shape(shape, (object.x, object.y), object.yaw, object.scale))
 }
 
 /// What plants and rocks keep off a cross of `shape` at `at`, turned by `yaw` and scaled by `scale`.

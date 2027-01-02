@@ -18,7 +18,7 @@ use naves_core::crosses::{
 };
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::keep::KeepGrid;
-use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::objects::{ObjectId, Override, PinnedEdit, PlacedObject};
 use naves_core::project::Project;
 use naves_core::surround::{KeepKind, KeptShape, Outline, Surroundings};
 use naves_formats::osm::{Node, OsmData};
@@ -111,6 +111,10 @@ impl World {
     }
 
     fn built(&self) -> CrossBuilt {
+        self.built_with(&[])
+    }
+
+    fn built_with(&self, edits: &[PinnedEdit]) -> CrossBuilt {
         let frame = MapGeo::new(&self.project).expect("a frame");
         let mut data = OsmData::default();
         for (id, at, tags) in &self.nodes {
@@ -131,7 +135,7 @@ impl World {
             frame: &frame,
             heightmap: &self.heightmap,
             surroundings: &self.surroundings,
-            edits: &[],
+            edits,
             stones: true,
             models: naves_core::crosses::Models::ALL,
         };
@@ -506,6 +510,20 @@ fn of_two_summits_near_each_other_only_the_higher_gets_an_assumed_cross() {
     assert_eq!(id.feature, "node/10", "the higher of the two");
 }
 
+#[test]
+fn a_summit_beside_one_that_shows_a_cross_gets_no_assumed_one() {
+    // 200 m beside a summit whose cross the data shows, and higher than it
+    let mut world = common_crosses(&[(10, (1600.0, 400.0), 1520.0, 0.2)]);
+    world.simple(
+        11,
+        (2400.0, 2200.0),
+        &[("natural", "peak"), ("name", "Flat")],
+    );
+    let built = world.built();
+    assert_eq!(built.report.summit_shown, 5, "{:?}", built.report);
+    assert_eq!(built.report.summit_assumed, 0, "{:?}", built.report);
+}
+
 // --- where a cross stands ------------------------------------------------------------------------------------------
 
 #[test]
@@ -553,6 +571,44 @@ fn a_road_on_the_highest_place_is_avoided() {
     for stone in stones_of(&built) {
         assert!(off_the_way((stone.x, stone.y), &[(470.0, 500.0), (560.0, 500.0)], 3.0) >= 4.0);
     }
+}
+
+#[test]
+fn a_cross_point_of_its_own_stays_where_it_is_mapped() {
+    let mut world = World::sized(MAP, CELL);
+    // on a slope, far from the top
+    world.cone(900.0, 0.5, (520.0, 500.0), FLAT);
+    world.simple(1, (301.0, 500.0), &[("man_made", "cross")]);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!((crosses.len(), built.report.left_out), (1, 0));
+    let off = (crosses[0].x - 301.0).hypot(crosses[0].y - 500.0);
+    assert!(off < 0.01, "{off} m from its place");
+    // where a road lies over it, the nearest free place is taken and not the highest
+    world.way(KeepKind::Road, &[(301.0, 300.0), (301.0, 700.0)], 3.0);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 1, "{:?}", built.report);
+    let off = (crosses[0].x - 301.0).hypot(crosses[0].y - 500.0);
+    assert!((7.0..14.0).contains(&off), "{off} m from its place");
+}
+
+#[test]
+fn a_summit_cross_does_not_stand_on_the_path_to_the_top() {
+    let mut world = World::sized(MAP, CELL);
+    world.cone(700.0, 0.2, (520.0, 500.0), FLAT);
+    world.simple(
+        1,
+        (520.0, 500.0),
+        &[("natural", "peak"), ("summit:cross", "yes")],
+    );
+    let path = [(400.0, 500.0), (640.0, 500.0)];
+    world.way(KeepKind::Path, &path, 1.0);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 1, "{:?}", built.report);
+    let off = off_the_way((crosses[0].x, crosses[0].y), &path, 1.0);
+    assert!((0.0..10.0).contains(&off), "{off} m beside the path");
 }
 
 #[test]
@@ -767,6 +823,20 @@ fn a_wayside_cross_that_cannot_step_beside_the_road_is_left_out() {
 }
 
 #[test]
+fn a_wayside_cross_does_not_step_from_one_road_onto_another() {
+    let mut world = World::new();
+    world.way(KeepKind::Road, &[(200.0, 500.0), (800.0, 500.0)], 3.0);
+    // it stands north of the middle, and there runs a railway beside the road
+    world.way(KeepKind::RailBed, &[(200.0, 506.0), (800.0, 506.0)], 2.5);
+    world.simple(1, (500.0, 501.0), &[("historic", "wayside_cross")]);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 1, "{:?}", built.report);
+    // so it steps to the other side
+    assert!(near(crosses[0].y, 495.5, 0.1), "{}", crosses[0].y);
+}
+
+#[test]
 fn a_wayside_cross_drawn_as_a_building_is_not_ours() {
     let mut world = World::new();
     world.simple(
@@ -814,6 +884,40 @@ fn plants_and_rocks_keep_three_metres_off_a_cross() {
     };
     assert!(blocked(2.0), "a plant 2 m from the cross is not kept off");
     assert!(!blocked(4.0), "a plant 4 m from the cross is kept off");
+}
+
+#[test]
+fn plants_keep_off_a_cross_where_the_user_put_it() {
+    let mut world = World::new();
+    world.simple(
+        1,
+        (500.0, 500.0),
+        &[("natural", "peak"), ("summit:cross", "yes")],
+    );
+    let first = world.built();
+    let cross = crosses_of(&first)[0].clone();
+    let with = |edit: Override| {
+        world.built_with(&[PinnedEdit {
+            id: cross.id.clone().expect("an id"),
+            edit,
+            generated_model: cross.model.clone(),
+            generated_at: (cross.x, cross.y),
+            generated_yaw: cross.yaw,
+        }])
+    };
+    let moved = with(Override::Moved {
+        x: 600.0,
+        y: 620.0,
+        yaw: 0.0,
+    });
+    let kept = |built: &CrossBuilt, at: (f64, f64)| {
+        KeepGrid::new(MAP, &built.kept)
+            .blocked_at(at, |kind| (kind == KeepKind::Cross).then_some(3.0))
+    };
+    assert!(kept(&first, (cross.x + 1.0, cross.y)));
+    assert!(kept(&moved, (601.0, 620.0)), "its new place");
+    assert!(!kept(&moved, (cross.x + 1.0, cross.y)), "its old place");
+    assert!(with(Override::Deleted).kept.is_empty());
 }
 
 #[test]

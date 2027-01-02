@@ -7,6 +7,7 @@
 //! buildings, the water and the lots; a wayside cross steps beside the road or path it stands on, [`BESIDE_M`]
 //! metres beside its edge.
 
+use std::cmp::Ordering;
 use std::f64::consts::TAU;
 
 use crate::fill::poisson::unit;
@@ -30,27 +31,28 @@ const WAY_HALF_M: f64 = 30.0;
 
 type Point = (f64, f64);
 
-/// What a summit's cross keeps off: `None` for what it does not mind (a path, a fence, a forest object).
+/// What a summit's cross keeps off, and how far: `None` for what it does not mind (a fence, a forest object). The path
+/// to the top may lead right to its foot, but not through it.
 fn keep(kind: KeepKind) -> Option<f64> {
-    matches!(
-        kind,
+    match kind {
         KeepKind::Road
-            | KeepKind::RailBed
-            | KeepKind::Building
-            | KeepKind::WaterBank
-            | KeepKind::Lot
-    )
-    .then_some(KEEP_M)
+        | KeepKind::RailBed
+        | KeepKind::Building
+        | KeepKind::WaterBank
+        | KeepKind::Lot => Some(KEEP_M),
+        KeepKind::Path => Some(0.0),
+        _ => None,
+    }
 }
 
 /// The highest free place of the built terrain within [`SEARCH_REAL_M`] real metres of `from`, and none where every
 /// place is taken. Of places of the same height the nearest to `from` wins, then the one further west and south: the
-/// map is built the same way twice.
+/// map is built the same way twice. With `nearest` the height does not count: the free place nearest to `from`.
 #[must_use]
-pub(super) fn highest_free(
+pub(super) fn free_place(
     input: &CrossInput<'_>,
     grid: &KeepGrid,
-    from: Point,
+    (from, nearest): (Point, bool),
     model: ModelBox,
     scale: f64,
 ) -> Option<Point> {
@@ -88,7 +90,12 @@ pub(super) fn highest_free(
         }
     }
     places.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
+        let higher = if nearest {
+            Ordering::Equal
+        } else {
+            b.0.total_cmp(&a.0)
+        };
+        higher
             .then(a.1.total_cmp(&b.1))
             .then(a.2.total_cmp(&b.2))
             .then(a.3.total_cmp(&b.3))
@@ -171,6 +178,17 @@ pub(super) fn wayside(
             best = Some((edge, away, foot, half, a, b));
         }
     }
+    let on_a_way = |kind: KeepKind| {
+        matches!(
+            kind,
+            KeepKind::Road
+                | KeepKind::Path
+                | KeepKind::RailBed
+                | KeepKind::Building
+                | KeepKind::WaterBank
+        )
+        .then_some(0.0)
+    };
     let (at, yaw) = match best {
         Some((_, _, foot, half, a, b)) => {
             let away = (foot.0 - from.0).hypot(foot.1 - from.1);
@@ -187,11 +205,13 @@ pub(super) fn wayside(
                         (0.0, 1.0)
                     }
                 };
-                let beside = half + BESIDE_M;
-                let put = (foot.0 + side.0 * beside, foot.1 + side.1 * beside);
-                if (put.0 - from.0).hypot(put.1 - from.1) > AWAY_M * horizontal {
-                    return None;
-                }
+                // on its own side if that is free: another way or a railway may run there
+                let put = [1.0, -1.0].into_iter().find_map(|way| {
+                    let beside = way * (half + BESIDE_M);
+                    let put = (foot.0 + side.0 * beside, foot.1 + side.1 * beside);
+                    let near = (put.0 - from.0).hypot(put.1 - from.1) <= AWAY_M * horizontal;
+                    (near && !grid.blocked_at(put, on_a_way)).then_some(put)
+                })?;
                 (put, azimuth(put, foot))
             } else {
                 (from, azimuth(from, foot))
