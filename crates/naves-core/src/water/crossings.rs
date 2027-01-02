@@ -178,6 +178,30 @@ impl ReachSpan {
 /// The spans of every reach that has one, by the id of the reach, sorted by where they start.
 pub type Spans = BTreeMap<String, Vec<ReachSpan>>;
 
+/// The part of a reach, from `from_m` to `to_m` metres along it, that lies in a [`Passage`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// The id of the reach.
+    pub reach: String,
+    /// Where it starts, in metres along the reach.
+    pub from_m: f64,
+    /// Where it ends.
+    pub to_m: f64,
+}
+
+/// A culvert crossing with the water it takes: what goes through a pipe there ([`crate::water::passages`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Passage {
+    /// The crossing.
+    pub crossing: WaterCrossing,
+    /// The water that is left out for it, in the reaches around the crossing.
+    pub parts: Vec<Part>,
+    /// The segments of the line of the road or the track near the crossing.
+    pub line: Vec<(Pt, Pt)>,
+    /// Half the width of the road or of the bed of the track, in metres.
+    pub half_m: f64,
+}
+
 /// What [`leave_out`] made.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LeftOut {
@@ -187,6 +211,8 @@ pub struct LeftOut {
     pub fords: Vec<FordZone>,
     /// How many times a crossing was cut off at [`CROSSING_REACH_MAX_M`], or lay past the cap of a chain of crossings.
     pub capped: usize,
+    /// The culvert crossings with the water each takes, in the order of the crossings.
+    pub passages: Vec<Passage>,
 }
 
 use fords::mark_fords;
@@ -491,6 +517,13 @@ pub fn classify(
     });
     mark_fords(&mut out, net, features, ford_ways, &bridged);
     out
+}
+
+/// How far `p` lies from the nearest of the segments `line`, infinite without any.
+pub(crate) fn distance_to_line(p: Pt, line: &[(Pt, Pt)]) -> f64 {
+    line.iter()
+        .map(|&(a, b)| segment_at(p, a, b).0)
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// How far `p` lies from the segment `a`–`b`, and the share of the segment where the nearest place is.

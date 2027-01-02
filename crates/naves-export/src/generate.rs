@@ -1883,6 +1883,7 @@ fn water_plan(
         findings,
         crossings: Vec::new(),
         spans: BTreeMap::new(),
+        passages: Vec::new(),
         fords: Vec::new(),
         beds: None,
         crossing_counts: CrossingsReport::default(),
@@ -1929,8 +1930,14 @@ fn lower_under_roads(
         cell,
         (REACH_LOWER_MAX_M, LAKE_LOWER_FOR_ROADS_M),
     );
-    // what made room beside a road keeps to the level it had
-    for (reach, held) in &plan.held.reaches {
+    // what made room beside a road keeps to the level it had, and the water under a road or a track leaves room for a pipe
+    let room = naves_core::water::passages::pipe_caps(
+        &plan.network,
+        &plan.levels,
+        &plan.passages,
+        &stands,
+    );
+    for (reach, held) in plan.held.reaches.iter().chain(&room) {
         match caps.reaches.get_mut(reach) {
             Some(tops) => {
                 for (top, held) in tops.iter_mut().zip(held) {
@@ -1979,6 +1986,43 @@ fn lower_under_roads(
         })
     });
     plan.findings.extend(dry);
+}
+
+/// The `water_crossing_closed` findings: the culvert crossings of `plan` whose bed lies too close under the road or the track
+/// as built (`strips`) for a pipe, with the height that is missing and what is in the way.
+fn closed_crossing_findings(plan: &WaterPlan, strips: &[RoadStrip]) -> Vec<Violation> {
+    use naves_core::water::passages::{CROSSING_LOWER_MAX_M, Cause, closed};
+    let stands = naves_core::water::stands::stands_of_strips(strips);
+    closed(&plan.network, &plan.levels, &plan.passages, &stands)
+        .into_iter()
+        .map(|found| {
+            let crossing = &found.crossing;
+            let what = if crossing.rail { "railway" } else { "road" };
+            let why = match &found.cause {
+                Cause::Lake(lake) => {
+                    format!("the lake {lake} it flows into keeps the water at this height")
+                }
+                Cause::River(river) => {
+                    format!("the larger water {river} it flows into keeps the water at this height")
+                }
+                Cause::Railway => format!(
+                    "the water came down as far as it may ({CROSSING_LOWER_MAX_M:.0} m) and a railway keeps its height"
+                ),
+                Cause::Road => format!(
+                    "the water came down as far as it may ({CROSSING_LOWER_MAX_M:.0} m) and the road cannot rise within its \
+                     grade"
+                ),
+            };
+            Violation {
+                rule: Rule::WaterCrossingClosed,
+                at: crossing.at,
+                message: format!(
+                    "The {what} {} leaves no room for a pipe over {}: {:.1} m of height are missing; {why}",
+                    crossing.line, crossing.reach, found.missing_m
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Classifies the crossings of the roads of `graph` and the rails of `rails` with the water of `plan` (water plan Task
@@ -2140,6 +2184,7 @@ fn take_spans(
     };
     progress(&crossing_report(&plan.crossings, &taken));
     plan.spans = taken.spans;
+    plan.passages = taken.passages;
     plan.fords = taken.fords;
 }
 
@@ -4599,6 +4644,9 @@ pub struct WaterPlan {
     pub crossings: Vec<naves_core::water::crossings::WaterCrossing>,
     /// What the culverts and the fords take of the reaches: the beds and the water pieces read the same spans.
     pub spans: naves_core::water::crossings::Spans,
+    /// The culvert crossings, whose water goes through a pipe under the road or the track
+    /// ([`naves_core::water::passages`]).
+    pub passages: Vec<naves_core::water::crossings::Passage>,
     /// The fords, which the height solves tie the road to.
     pub fords: Vec<naves_core::water::crossings::FordZone>,
     /// The waterways and their points, as in [`WaterIn::features`].
@@ -5057,6 +5105,19 @@ fn plan_roads_from(
             let floors = water_ties(graph, water, &plan.levels, &plan.fords);
             ties.extend(water_pair_ties(
                 graph, rails, plan, catalog, &tracks, floors,
+            ));
+            // and over a culvert crossing it leaves room for a pipe over the lowest bed the water may have there
+            let lines: Vec<(String, Vec<(f64, f64)>)> = graph
+                .stretches
+                .iter()
+                .filter(|stretch| !stretch.tunnel && !stretch.bridge)
+                .map(|stretch| (stretch.id.clone(), stretch.points.clone()))
+                .collect();
+            ties.extend(naves_core::water::passages::road_ties(
+                &plan.network,
+                &plan.levels,
+                &plan.crossings,
+                &lines,
             ));
         }
         ties
@@ -9773,6 +9834,8 @@ fn place_roads(
         roads.water = dug.plan;
         if let Some(plan) = roads.water.as_mut() {
             plan.findings.extend(under.into_iter().flatten());
+            let closed = closed_crossing_findings(plan, &tracks_alone);
+            plan.findings.extend(closed);
         }
         return Ok(roads);
     }
@@ -10064,6 +10127,12 @@ fn place_roads(
     }
     if let Some(plan) = water.as_mut() {
         plan.findings.extend(under.into_iter().flatten());
+        let mut strips = profiles.strips.clone();
+        if let Some(track) = rail_track.as_ref() {
+            strips.extend(track.bed_strips(&track.strips, true));
+        }
+        let closed = closed_crossing_findings(plan, &strips);
+        plan.findings.extend(closed);
         if let Some(track) = rail_track.as_ref() {
             let tracks = tracks_per_stretch(features);
             let beside = rail_beside_water_findings(track, plan, &catalog, &tracks);

@@ -51,12 +51,20 @@ call]**. An ordinary stream's bed lies 0.9 m under the ground, so most crossings
 
 1. **Cap.** Every culvert crossing puts a cap on the bank top of its reach over the whole span the road takes:
    road height − cover − pipe + channel depth. The water may go down `CROSSING_LOWER_MAX_M = 4.0` **[my call]** for it,
-   not only 2 m, because a mapped crossing is where the water really passes.
-2. **Upstream** the cap rises from the span's edge at no more than 20° **[my call]**, so the stream comes down a slope
-   cut back into the hill and not over a wall at the road. **Downstream** the running minimum goes on as today until the
+   not only 2 m, because a mapped crossing is where the water really passes. Road and bed are read place by place:
+   a road that falls beside the water asks at each place for its own height, not everywhere for its lowest.
+   It does not go under the lake or the larger water the stream flows into: a level never rises on its way, so a side
+   stream taken under its river would pull the river down with it.
+2. **Upstream** the bed stays as low for 4 m from the span's edge, where the road's own slope comes down, and then the
+   cap rises at no more than 20° **[my call]**, so the stream comes down a slope
+   cut back into the hill and not over a wall at the road. Where the stream falls nearly as fast or faster itself, a
+   slope of 20° would never meet it and the cut would run to its source: there the cap rises with the stream's own
+   fall and 1 in 10 more. **Downstream** the running minimum goes on as today until the
    ground lies as low.
-3. **Road row.** Where the first levels show that 4 m will not do, both height solves get a soft row like the one under
-   bridges: road ≥ lowest possible bed + pipe + cover. A road's own grade limits stay before it.
+3. **Road row.** Where the first levels show that 4 m will not do, both height solves get a soft row: road ≥ lowest
+   possible bed + pipe + cover. It is a tie of the water like those that hold a road over the bank top (one list, which
+   both solves read), and weighs as they do: a road's own grade limits stay before it. It matters where a lake or a
+   river holds the water up. A railway gets none, its height is fixed.
 4. What is still short is a finding (`water_crossing_closed`, new) with the height that is missing. Accepted on the
    example: 0 for streams, except where a fixed thing (bridge, platform, lake) is named as the cause.
 

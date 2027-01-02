@@ -360,6 +360,9 @@ pub enum Rule {
     /// names the river, how long the stretch is and whether a pipe at the mouth of a river or stream lies near it, on one side at
     /// least.
     RiverClosed,
+    /// A road or a railway lies too low over the water it crosses for a pipe under it ([`crate::water::passages::closed`]).
+    /// The message names both, how much height is missing and what is in the way.
+    WaterCrossingClosed,
     /// A power line that is not built through at a place: a pole found no place, or an edit took one (warning).
     PowerLineInterrupted,
     /// A span of a power line that gets no wires (warning).
@@ -391,7 +394,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 121] = [
+    pub const ALL: [Rule; 122] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -501,6 +504,7 @@ impl Rule {
         Rule::WaterAboveRoad,
         Rule::BridgeEndHole,
         Rule::RiverClosed,
+        Rule::WaterCrossingClosed,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -571,6 +575,7 @@ impl Rule {
                 | Rule::WaterAboveRoad
                 | Rule::BridgeEndHole
                 | Rule::RiverClosed
+                | Rule::WaterCrossingClosed
                 | Rule::PowerLineInterrupted
                 | Rule::PowerSpanWithoutWires
                 | Rule::PowerWireLow
@@ -700,6 +705,7 @@ impl Rule {
             Rule::WaterAboveRoad => "water_above_road",
             Rule::BridgeEndHole => "bridge_end_hole",
             Rule::RiverClosed => "river_closed",
+            Rule::WaterCrossingClosed => "water_crossing_closed",
             Rule::PowerLineInterrupted => "power_line_interrupted",
             Rule::PowerSpanWithoutWires => "power_span_without_wires",
             Rule::PowerWireLow => "power_wire_low",

@@ -557,6 +557,13 @@ short for the river or between roads that run close beside each other, and there
 only) or the river just stops and goes on behind. A larger `terrain_size` has fewer such places. In OpenStreetMap a longer bridge or a river drawn further
 from the road helps.
 
+**`water_crossing_closed` (warning)**
+A road or a railway crosses a stream or a creek in a culvert and lies too low over its bed for a pipe of 1 m with half a metre of
+ground over it. The finding names both, how much height is missing and what is in the way: the lake or the larger water the stream
+flows into, which keeps its level, or the limit of 4 m the water comes down by, where a railway keeps its height or a road cannot rise
+within its grade. The road was asked to rise for it in both height solves. A railway's height or a road drawn a little further up the
+water helps.
+
 **`river_wider_than_pieces` (warning)**
 A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
 stretch needs (the ground's width at the water level plus 0.3 m a side); a side that does not close within the top of

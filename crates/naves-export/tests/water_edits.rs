@@ -11,7 +11,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{project_water_culvert, project_water_fill, quiet, setup};
+use common::{project_water_along, project_water_culvert, project_water_fill, quiet, setup};
 use naves_core::culvert::PIPE_PRESET;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::heightmap::MapGeo;
@@ -143,13 +143,15 @@ fn an_edit_of_a_pipe_that_is_not_laid_any_more_is_told() {
     let frame = MapGeo::new(&p).unwrap();
     let to = (pipe.x + 40.0, pipe.y);
     let at = frame.to_geo(to.0, to.1).unwrap();
+    // without the road there is no pipe
+    let (_dir, env, proj) = setup();
+    let (stream, hedge) = ([("waterway", "stream")], [("barrier", "hedge")]);
+    let flat = project_water_along(&proj, &stream, &hedge, 40.0);
     save(
         &proj,
         &frame,
         &[(&pipe, ObjectAction::Moved { at, yaw_deg: 0.0 })],
     );
-    // the same map without the hollow has no fill, and so no pipe
-    let flat = project_water_fill(&proj, 0.0);
     let built = build(&proj, &flat, &env);
     assert_eq!(orphans(&built), 1, "{:?}", built.violations);
     let left = pipes(&built);

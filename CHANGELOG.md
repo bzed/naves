@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Streams come down far enough for a pipe under the roads and railways they cross**: up to 4 m instead of 2 m, with a
+  sloped bed before the crossing instead of a fall at the road. Where that is not enough, because the stream ends in a
+  lake or a river right behind the road, the road rises within its grade. What is still too low is told by the new
+  finding `water_crossing_closed`, with the height that is missing and why. The beds of streams change near every
+  crossing with the next build.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.
@@ -811,6 +816,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A map with railways and piped streams but no roads builds again**: its concrete pipes counted as roads, and the build
+  stopped because `binarize` found no road network.
 - **Edits of concrete pipes work**: a pipe under a road, or a slab that carries a road before a short deck,
   is gone when you delete it, and is that one object at its height when you move, turn or replace it. Before, the pipe
   stayed, a moved one stood there twice, and an `orphaned_edit` came with it.

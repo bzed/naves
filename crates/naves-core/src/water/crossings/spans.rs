@@ -6,9 +6,9 @@
 use super::fords::ford_zone;
 use super::{
     BTreeMap, BTreeSet, CROSSING_REACH_MAX_M, CULVERT_CLEAR_M, CrossLine, CrossingKind, Feature,
-    FlowNetwork, FordZone, LeftOut, NO_NODE, Pt, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, Rails,
-    Reach, ReachSpan, RoadGraph, SpanKind, Stretch, TRACKBED_PATH_M, WALK_STEP_M, WaterCrossing,
-    cross_lines, segment_at,
+    FlowNetwork, FordZone, LeftOut, NO_NODE, Part, Passage, Pt, RAIL_BED_DOUBLE_M,
+    RAIL_BED_SINGLE_M, Rails, Reach, ReachSpan, RoadGraph, SpanKind, Stretch, TRACKBED_PATH_M,
+    WALK_STEP_M, WaterCrossing, cross_lines, segment_at,
 };
 
 /// A reach's line with the metres along it of each of its points.
@@ -382,6 +382,10 @@ fn take(
     }
     out.capped += usize::from(span.capped);
     let found = span.found;
+    if crossing.kind == CrossingKind::Culvert {
+        let passage = passage_of(crossing, crossed.net, &found, &near, half);
+        out.passages.push(passage);
+    }
     for &(index, from_m, to_m) in &found {
         let Some(reach) = crossed.net.reaches.get(index) else {
             continue;
@@ -402,6 +406,51 @@ fn take(
     {
         out.fords.push(zone);
     }
+}
+
+/// The way of the water under the line of a culvert `crossing`: the pieces of the reaches `found`, the segments `near` of the
+/// line and its half width.
+fn passage_of(
+    crossing: &WaterCrossing,
+    net: &FlowNetwork,
+    found: &[(usize, f64, f64)],
+    near: &[(Pt, Pt)],
+    half_m: f64,
+) -> Passage {
+    let parts = found
+        .iter()
+        .filter_map(|&(index, from_m, to_m)| {
+            let reach = net.reaches.get(index)?;
+            Some((reach.id.clone(), from_m, to_m))
+        })
+        .collect();
+    Passage {
+        crossing: crossing.clone(),
+        parts: joined_parts(parts),
+        line: near.to_vec(),
+        half_m,
+    }
+}
+
+/// The pieces of the reaches `found`, those of one reach that touch made one, in the order they were found.
+fn joined_parts(found: Vec<(String, f64, f64)>) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::new();
+    for (reach, from_m, to_m) in found {
+        let touches = |part: &&mut Part| {
+            part.reach == reach && from_m <= part.to_m + TIE_M && to_m + TIE_M >= part.from_m
+        };
+        if let Some(part) = out.iter_mut().find(touches) {
+            part.from_m = part.from_m.min(from_m);
+            part.to_m = part.to_m.max(to_m);
+        } else {
+            out.push(Part {
+                reach,
+                from_m,
+                to_m,
+            });
+        }
+    }
+    out
 }
 
 /// The line `line` and the lines that carry its road on through an end node at most `next_m` from the crossing `at`:

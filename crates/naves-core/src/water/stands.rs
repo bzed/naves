@@ -94,6 +94,50 @@ pub fn stands_of_lots(areas: &[AreaPatch], base: &Heightmap) -> Vec<Stand> {
     out
 }
 
+/// The places the built roads, tracks and lots stand at, as a lookup by place.
+pub struct Built {
+    /// The height and the half width of the stand at each place.
+    tree: RTree<GeomWithData<[f64; 2], (f64, f64)>>,
+}
+
+impl Built {
+    /// The lookup of `stands`.
+    #[must_use]
+    pub fn of(stands: &[Stand]) -> Built {
+        Built {
+            tree: RTree::bulk_load(
+                stands
+                    .iter()
+                    .map(|s| GeomWithData::new([s.at.0, s.at.1], (s.height_m, s.half_m)))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The height of the stand next to `p`, where one is within `reach_m` of it.
+    #[must_use]
+    pub fn near(&self, p: Pt, reach_m: f64) -> Option<f64> {
+        let near = self.tree.nearest_neighbor([p.0, p.1])?;
+        let &[x, y] = near.geom();
+        ((x - p.0).hypot(y - p.1) <= reach_m).then_some(near.data.0)
+    }
+
+    /// The lowest height of the roads, tracks and lots that lie over `p`, half a metre beside them included.
+    #[must_use]
+    pub fn over(&self, p: Pt) -> Option<f64> {
+        const BESIDE_M: f64 = 0.5;
+        const WIDEST_M: f64 = 12.0;
+        self.tree
+            .locate_within_distance([p.0, p.1], WIDEST_M * WIDEST_M)
+            .filter(|stand| {
+                let &[x, y] = stand.geom();
+                (x - p.0).hypot(y - p.1) <= stand.data.1 + BESIDE_M
+            })
+            .map(|stand| stand.data.0)
+            .reduce(f64::min)
+    }
+}
+
 /// How low the water has to stand for the roads that are built.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Caps {

@@ -21,6 +21,7 @@ pub mod levels;
 pub mod mouths;
 pub mod network;
 pub mod openings;
+pub mod passages;
 pub mod pieces;
 pub mod spurs;
 pub mod stands;

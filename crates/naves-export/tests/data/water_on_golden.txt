@@ -131,11 +131,11 @@ water-2/404#0/1 dz\water\streams\river_24_6.p3d 768.663 886.256 499.530 -175.508
 water-2/404#0/2 dz\water\streams\river_24_24.p3d 766.947 877.780 499.513 -178.508 0.000 1.000
 water-2/404#0/3 dz\water\streams\river_24_24.p3d 769.346 854.674 498.655 -178.508 -4.408 1.000
 water/407#0/0 dz\water\streambed\streambed_sand_long_straight.p3d 250.706 551.106 499.206 -178.503 0.000 0.570
-water/407#0/1 dz\water\streambed\streambed_sand_short_arrow.p3d 250.444 541.109 499.000 -178.503 0.000 1.175
-water/407#0/2 dz\water\streambed\streambed_sand_long_straight.p3d 250.025 525.075 498.881 -178.503 -0.587 1.174
-water/407#0/3 dz\water\streambed\streambed_sand_long_straight.p3d 249.215 494.046 499.206 -178.503 0.000 0.570
-water/407#0/4 dz\water\streambed\streambed_sand_long_straight.p3d 248.797 478.051 499.036 -178.503 0.000 1.070
-water/407#0/5 dz\water\streambed\streambed_sand_long_straight.p3d 248.377 462.015 499.205 -178.503 0.000 0.574
+water/407#0/1 dz\water\streambed\streambed_sand_long_straight.p3d 250.418 540.110 499.206 -178.503 0.000 0.570
+water/407#0/2 dz\water\streambed\streambed_sand_long_straight.p3d 249.999 524.075 498.810 -178.503 -1.219 1.074
+water/407#0/3 dz\water\streambed\streambed_sand_long_straight.p3d 249.215 494.046 498.758 -178.503 0.000 0.570
+water/407#0/4 dz\water\streambed\streambed_sand_long_straight.p3d 248.797 478.051 498.588 -178.503 0.000 1.070
+water/407#0/5 dz\water\streambed\streambed_sand_long_straight.p3d 248.377 462.015 498.756 -178.503 0.000 0.574
 road/409:426-427/0 dz\structures\roads\parts\mud_25.p3d 910.827 877.535 499.127 -178.509 0.000 1.000
 road/409:426-427/1 dz\structures\roads\parts\mud_12.p3d 910.339 858.791 499.183 -178.509 0.000 1.000
 road/409:426-427/4294967294 dz\structures\roads\parts\mud_6konec.p3d 911.234 893.155 499.189 -178.509 0.000 1.000
@@ -188,6 +188,10 @@ water/osm/way/405/38 dz\water\ponds\lake_50x50.p3d 885.742 430.664 499.900 0.000
 water/osm/way/405/39 dz\water\ponds\lake_50x50.p3d 887.695 430.664 499.900 0.000 0.000 0.041
 water/osm/way/405/40 dz\water\ponds\lake_50x50.p3d 889.648 430.664 499.900 0.000 0.000 0.041
 water/osm/way/405/41 dz\water\ponds\lake_50x50.p3d 891.602 430.664 499.900 0.000 0.000 0.041
+culvert/mouth/407#0/0 dz\structures\industrial\misc\misc_concretepipe.p3d 249.706 512.848 499.192 -178.503 0.000 0.488
+culvert/mouth/407#0/1 dz\structures\industrial\misc\misc_concretepipe.p3d 249.667 511.366 499.192 -178.503 0.000 0.488
+culvert/mouth/407#0/2 dz\structures\industrial\misc\misc_concretepipe.p3d 249.344 498.986 499.192 1.497 0.000 0.488
+culvert/mouth/407#0/3 dz\structures\industrial\misc\misc_concretepipe.p3d 249.382 500.468 499.192 1.497 0.000 0.488
 RailGap rail_gap railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept
 RailGap rail_gap railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept
 RailInWater rail_in_water the railway 20:60-61 lies 0.27 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water
@@ -311,8 +315,8 @@ heights 480 192 511366.57
 heights 0 224 512000.00
 heights 32 224 512000.00
 heights 64 224 512000.00
-heights 96 224 511976.64
-heights 128 224 511982.46
+heights 96 224 511958.02
+heights 128 224 511966.91
 heights 160 224 511999.60
 heights 192 224 511652.19
 heights 224 224 509890.48
@@ -327,8 +331,8 @@ heights 480 224 512000.00
 heights 0 256 512000.00
 heights 32 256 512000.00
 heights 64 256 511999.96
-heights 96 256 511994.23
-heights 128 256 511966.04
+heights 96 256 511992.52
+heights 128 256 511963.10
 heights 160 256 511998.94
 heights 192 256 511681.97
 heights 224 256 509939.72

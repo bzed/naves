@@ -668,6 +668,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::WaterAboveRoad,
         Rule::BridgeEndHole,
         Rule::RiverClosed,
+        Rule::WaterCrossingClosed,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,

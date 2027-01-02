@@ -81,8 +81,9 @@ fn a_stream_runs_into_the_fill_of_a_road_through_a_pipe() {
     let high = built(&|proj| project_water_fill(proj, 4.0), true);
     assert!(pipes(&high) >= 2, "{} pipes", pipes(&high));
     assert_eq!(high.objects.len(), high.heights.len());
+    // and under a road on flat ground too: the stream comes down until a pipe has room
     let flat = built(&|proj| project_water_fill(proj, 0.0), true);
-    assert_eq!(pipes(&flat), 0);
+    assert!(pipes(&flat) >= 2, "{} pipes", pipes(&flat));
 }
 
 #[test]
