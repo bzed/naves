@@ -451,10 +451,10 @@ ends is less than the finding says. An arch bridge needs much room under its dec
 above the banks, its ends may not be met by the ground (see `bridge_buried` and `road_misses_terrain`).
 
 At a culvert the bed and the water pieces stop half the road's width plus 2 m from its line (half the rail bed's for a
-railway), at most 40 m along the water from the crossing, and the ground there is left as it was; no pipe is placed,
-except under an OpenStreetMap bridge that becomes one. Further along the water than two cells from that stretch only the
+railway), at most 40 m along the water from the crossing, and the ground there is left as it was; a row of concrete
+pipes leads the water through ([Crossings](water.md#crossings)). Further along the water than two cells from that stretch only the
 ground under the road itself is kept from the bed, and a road or a path that leaves the road at a node to run beside the
-water takes nothing of it. Where several roads or railways cross close together, the stretches of one water join, but
+water takes nothing of it. Where several roads or railways cross close together, the stretches of one water join where less than 6 m of bed would be open between them, but
 never to more than 80 m from where the first one starts; what lies beyond stays water, except under the road
 or railway itself at each of its crossings, so that none is dug through. No bed of another reach is dug into the channel the culvert covers. A railway never fords, an abandoned line gets no bridge, a tunnel
 and a place inside a lake cross nothing. The progress output counts the crossings of each kind. In the grid height
@@ -551,11 +551,23 @@ wheel would fall in. It also comes where you deleted, replaced or moved away a s
 short deck ([water](water.md#crossings)): reset that edit.
 
 **`river_closed` (warning)**
-A river has no water to see over more than 2 m of its line. Mostly the ground of roads and tracks closes it, under a bridge that is
+A river, or the upper course of one under a bridge, has no water to see over more than 2 m of its line. Mostly the ground of roads and tracks closes it, under a bridge that is
 short for the river or between roads that run close beside each other, and there was no way to dig it open without a hole in a road
-([water](water.md#crossings)). The finding names the river, how many metres, and whether a pipe lies there (it may be on one side
+([water](water.md#crossings)). The finding names the river or stream, how many metres, and whether a pipe lies there (it may be on one side
 only) or the river just stops and goes on behind. A larger `terrain_size` has fewer such places. In OpenStreetMap a longer bridge or a river drawn further
 from the road helps.
+
+**`water_crossing_closed` (warning)**
+A road or a railway crosses a stream or a creek in a culvert and lies too low over its bed for a pipe of 1 m with half a metre of
+ground over it. The finding names both, how much height is missing and what is in the way: the lake or the larger water the stream
+flows into, which keeps its level, or the limit of 4 m the water comes down by, where a railway keeps its height or a road cannot rise
+within its grade. Where a pipe still found its way under it, a little lower than the bed, nothing is told. The road was asked to rise for
+it in both height solves. A railway's height or a road drawn a little further up the
+water helps.
+
+A finding that says the road "closes" the water was made when the pipes were laid on the finished ground. There the height is enough at the
+road, but not for a whole row from bed to bed; or the bed falls so much right at the road that a pipe which fits under it would end
+in the ground on its upper side; or the water has no bed there that a pipe could lie on. Every crossing is told once.
 
 **`river_wider_than_pieces` (warning)**
 A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
@@ -1243,8 +1255,10 @@ an error. Water under a bridge keeps it a bridge whatever its height, and so doe
 **`bridge_culverted`: "Bridge 245085906 stood 4.0 m above the stream: built as a fill with 5 culvert pipes"**
 A road tagged as a bridge crosses only small water (a stream, ditch or drain of at most 2.5 m) and its line stands
 less than **6 m** above the original ground at the water; there is no lower limit, a bridge level with the ground
-counts. It is not built as a bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is
-wide, the number is in the message) carry the water under it. The terrain is not cut for them: a pipe is scaled down
+counts. A bridge over the [upper course of a river](water.md#crossings) is the exception: it stays a bridge ("no culvert: ... is
+the upper course of a river"). Every other one is not built as a bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is
+wide, the number is in the message) carry the water under it. With the water on its map they lie in a row on the bed of the stream
+([Crossings](water.md#crossings)). Without it the terrain is not cut for them: a pipe is scaled down
 to the room under the road (never narrower than the stream), and the message then adds the scale ("... with 5 culvert
 pipes at scale 0.80"). A pipe is placed only where it shows: its top must stand at least 0.3 m above the stream's
 ground. Where it would lie buried (a bridge level with the ground or only a little above it, which the flat elevation

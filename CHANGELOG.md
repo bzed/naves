@@ -38,6 +38,19 @@ All notable changes to this project are documented here. The format follows
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.
   Its answers are also closer to the rules, so **some roads, railways and streams lie a little differently with the next
   build**, at a few places by metres; look at your edits of road pieces there.
+- **Streams come down far enough for a pipe under the roads and railways they cross**: up to 4 m instead of 2 m, with
+  a sloped bed before the crossing instead of a fall at the road. Where that is not enough, because the stream ends in
+  a lake or a river right behind the road, the road rises within its grade. Every crossing that still gets no pipe is
+  told by the new finding `water_crossing_closed`, with the height that is missing and why, or with what else is in
+  the way. The beds of streams change near every crossing with the next build.
+- **Streams go on under roads and railways through rows of concrete pipes**, from the bed on one side to the bed on the
+  other and with both mouths open, also where OpenStreetMap has no bridge. Before, most streams ended at a road and began
+  again behind it. Two roads close together have open water between them where at least 6 m of the bed are open there. The pipes are
+  numbered anew: an edit of a pipe (`edits/objects.toml`) may now belong to another one or to none (`orphaned_edit`), so
+  look at yours after the next build. A map without water keeps its pipes as they were.
+- **The main stream of a valley keeps its bridges**: a bridge of OpenStreetMap over the upper course of a river is no longer
+  turned into a fill over pipes. The water comes down under a low deck before the road is raised. `river_closed` is now also
+  told where such a stream has no water under its bridge.
 - Roads lie nearer to their streets at tight bends and follow more of them: a row of pieces that stays near its line is
   preferred over one that swings wide to end at a slightly better heading, and line that a row leaves without a road
   counts against it. A road before a bridge turns towards the deck as early as before.
@@ -856,6 +869,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The road of a ford no longer takes the water of its ford down.** Depending on where the pieces of the road began, the
+  stream at the ford came down by up to half a metre under it.
+- **A map with railways and piped streams but no roads builds again**: its concrete pipes counted as roads, and the build
+  stopped because `binarize` found no road network.
 - **Edits of concrete pipes work**: a pipe under a road, or a slab that carries a road before a short deck,
   is gone when you delete it, and is that one object at its height when you move, turn or replace it. Before, the pipe
   stayed, a moved one stood there twice, and an `orphaned_edit` came with it.

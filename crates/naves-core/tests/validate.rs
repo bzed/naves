@@ -668,6 +668,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::WaterAboveRoad,
         Rule::BridgeEndHole,
         Rule::RiverClosed,
+        Rule::WaterCrossingClosed,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -2989,7 +2990,7 @@ fn a_culvert_fill_that_gets_no_pipe_says_so() {
         bottom: 100.0,
         count: 4,
     }]);
-    let found = culvert_violations(&n, &[]);
+    let found = culvert_violations(&n, &[], &[]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
         found[0].message,
@@ -2998,11 +2999,136 @@ fn a_culvert_fill_that_gets_no_pipe_says_so() {
     assert_eq!(found[0].at, (10.0, 20.0));
     // the pipes that were laid are the ones told
     let pipes = naves_core::culvert::pipe_objects(&n.bridge_fits, &|_| 110.0);
-    let found = culvert_violations(&n, &pipes);
+    let found = culvert_violations(&n, &pipes, &[]);
     assert_eq!(
         found[0].message,
         "Bridge 5:1-2 stood 1.0 m above the stream: built as a fill with 4 culvert pipes at scale 0.76"
     );
+}
+
+#[test]
+fn a_crossing_without_a_pipe_is_told_once_with_what_is_in_the_way() {
+    use naves_core::validate::{drop_piped, unlaid_violations};
+    use naves_core::water::crossings::{CrossingKind, WaterCrossing};
+    use naves_core::water::pipes::{Left, PipeRow, Unlaid};
+    let left = |x: f64, kind: CrossingKind, why: Unlaid| Left {
+        crossing: WaterCrossing {
+            line: "5:1-2".to_string(),
+            rail: x > 15.0,
+            reach: "7#0".to_string(),
+            at: (x, 20.0),
+            along_m: x,
+            angle_deg: 90.0,
+            kind,
+        },
+        reach: "7#0".to_string(),
+        why,
+    };
+    let all = [
+        left(10.0, CrossingKind::Culvert, Unlaid::Room(0.44)),
+        left(20.0, CrossingKind::Culvert, Unlaid::Buried),
+        left(30.0, CrossingKind::Culvert, Unlaid::NoBed),
+        // its water is told as closed
+        left(40.0, CrossingKind::Bridge { added: false }, Unlaid::Buried),
+    ];
+    let found = unlaid_violations(&all, &[]);
+    let of: Vec<((f64, f64), &str)> = found.iter().map(|v| (v.at, v.message.as_str())).collect();
+    assert_eq!(
+        of,
+        [
+            (
+                (10.0, 20.0),
+                "The road 5:1-2 closes 7#0: no pipe fits under it from bed to bed, 0.4 m of height are missing"
+            ),
+            (
+                (20.0, 20.0),
+                "The railway 5:1-2 closes 7#0: a pipe low enough to fit under it would end in the ground on its upper side"
+            ),
+            (
+                (30.0, 20.0),
+                "The railway 5:1-2 closes 7#0: the water has no bed there that a pipe could lie on"
+            ),
+        ]
+    );
+    assert!(found.iter().all(|v| v.rule == Rule::WaterCrossingClosed));
+    // what was told when the roads were built is not told twice
+    assert_eq!(unlaid_violations(&all, &found[..2]), found[2..]);
+
+    // and what was told then is no longer so where pipes lead all the water through: not where an arm is left, nor at
+    // another crossing of the same road
+    let row = |served: &[&Left]| PipeRow {
+        pipes: Vec::new(),
+        taken: Vec::new(),
+        serves: served.iter().map(|l| l.crossing.clone()).collect(),
+    };
+    let mut told = found.clone();
+    drop_piped(&mut told, &[row(&[&all[0], &all[1]])], &all[1..2]);
+    assert_eq!(told, found[1..]);
+}
+
+#[test]
+fn a_row_of_pipes_under_two_bridges_counts_for_each_of_them() {
+    use naves_core::culvert::{PIPE_PRESET, PlacedPipe};
+    use naves_core::objects::{ObjectId, PlacedObject};
+    use naves_core::water::crossings::{CrossingKind, WaterCrossing};
+    use naves_core::water::pipes::PipeRow;
+    let crossing = CulvertCrossing {
+        kind: WaterKind::Stream,
+        at: (10.0, 20.0),
+        heading: (0.0, 1.0),
+        ground: 100.0,
+        height: 1.0,
+        scale: 1.0,
+        bottom: 100.0,
+        count: 4,
+    };
+    let mut n = culvert_net(vec![crossing]);
+    let mut second = n.bridge_fits[0].clone();
+    second.stretches = vec!["6:1-2".to_string(), "6:2-3".to_string()];
+    second.stretch = "6:1-2".to_string();
+    n.bridge_fits.push(second);
+    let pipe = |slot: u32| PlacedPipe {
+        object: PlacedObject {
+            id: Some(ObjectId {
+                feature: "5:1-2".to_string(),
+                preset: PIPE_PRESET.to_string(),
+                slot,
+            }),
+            model: "pipe.p3d".to_string(),
+            x: 10.0,
+            y: 20.0,
+            yaw: 0.0,
+            scale: 0.5,
+        },
+        height: 100.0,
+        pitch: 0.0,
+        roll: 0.0,
+    };
+    let row = PipeRow {
+        pipes: (0..3).map(pipe).collect(),
+        taken: Vec::new(),
+        serves: ["5:1-2", "6:1-2", "6:2-3"]
+            .map(|line| WaterCrossing {
+                line: line.to_string(),
+                rail: false,
+                reach: "7#0".to_string(),
+                at: (10.0, 20.0),
+                along_m: 10.0,
+                angle_deg: 90.0,
+                kind: CrossingKind::Bridge { added: false },
+            })
+            .into(),
+    };
+    let found = culvert_violations(&n, &[], &[row]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    for told in &found {
+        assert!(
+            told.message
+                .ends_with("built as a fill with 3 culvert pipes at scale 0.50"),
+            "{}",
+            told.message
+        );
+    }
 }
 
 #[test]

@@ -111,6 +111,7 @@ fn fitted_over_a_stream(
                 intermittent: false,
             }],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     );
@@ -498,6 +499,7 @@ fn a_model_lies_from_the_start_of_its_stretch_whichever_way_it_is_walked() {
                     intermittent: false,
                 }],
                 in_water: &|_| false,
+                upper: &[],
             },
             &[],
         );

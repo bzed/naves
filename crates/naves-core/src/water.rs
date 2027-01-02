@@ -21,9 +21,12 @@ pub mod levels;
 pub mod mouths;
 pub mod network;
 pub mod openings;
+pub mod passages;
 pub mod pieces;
+pub mod pipes;
 pub mod spurs;
 pub mod stands;
+pub mod upper;
 pub mod wet;
 
 use std::collections::{BTreeMap, BTreeSet};

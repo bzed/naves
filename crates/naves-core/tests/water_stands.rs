@@ -15,7 +15,7 @@ use naves_core::water::levels::{Levels, water_levels, water_levels_under};
 use naves_core::water::network::{FlowNetwork, NodeRef};
 use naves_core::water::pieces::{LakePlanes, lake_planes, lake_planes_beside};
 use naves_core::water::stands::{
-    Caps, LAKE_LOWER_FOR_ROADS_M, REACH_LOWER_MAX_M, ROAD_DRY_M, Stand, stands_of_strips,
+    Built, Caps, LAKE_LOWER_FOR_ROADS_M, REACH_LOWER_MAX_M, ROAD_DRY_M, Stand, stands_of_strips,
 };
 use waterfix::{grid, lake_of, lakes_net, one_reach, rectangle, water_catalog};
 
@@ -73,6 +73,58 @@ fn a_stream_comes_down_under_a_road_in_a_cut_and_never_rises_again() {
         knots.windows(2).all(|pair| pair[1].1 <= pair[0].1),
         "the water rises on its way"
     );
+}
+
+#[test]
+fn a_road_covers_the_ground_beside_its_end_whatever_begins_there() {
+    // one road ends where another goes on at a right angle: the ground beside the end of the first is under it
+    let first = road(&[(0.0, 10.0), (0.0, 0.0)], 100.0, None);
+    let second = road(&[(0.0, 0.0), (10.0, 0.0)], 100.0, None);
+    for strips in [
+        vec![first.clone()],
+        vec![first.clone(), second.clone()],
+        vec![second, first],
+    ] {
+        let built = Built::of(&stands_of_strips(&strips));
+        assert_eq!(built.over((-2.0, 0.5)), Some(100.0), "{}", strips.len());
+        assert_eq!(built.over((-2.0, -2.0)), None, "before its end");
+    }
+}
+
+/// What the last digit of a place may move it by: the projection of a node differs by that from machine to machine.
+const LAST_DIGIT_M: f64 = 1e-9;
+
+#[test]
+fn the_last_digit_of_a_place_does_not_choose_the_height_of_the_road() {
+    // a road that climbs 1 in 10 along y, its places at 0.5, 1.5, ...: at 10 two of them are as near
+    let mut strip = road(&[(0.0, 0.0), (0.0, 20.0)], 100.0, None);
+    strip.joints[1].2 = 102.0;
+    let stands = stands_of_strips(&[strip]);
+    let edge = stands[0].half_m + 0.5;
+    let built = Built::of(&stands);
+    for off in [-LAST_DIGIT_M, 0.0, LAST_DIGIT_M] {
+        let near = built.near((1.0, 10.0 + off), 5.0).unwrap();
+        assert!((near - 100.95).abs() < 1e-6, "{off}: {near}, not the lower");
+        // and the edge of what it covers, half a metre beside the place at 9.5
+        let over = built.over((edge + off, 9.5)).unwrap_or(f64::NAN);
+        assert!((over - 100.95).abs() < 1e-6, "{off}: {over} at the edge");
+    }
+    assert_eq!(built.over((edge + 0.05, 9.5)), None, "beside the road");
+}
+
+#[test]
+fn the_last_digit_of_a_length_does_not_choose_where_the_places_of_a_road_lie() {
+    // the pieces of a road are whole metres long
+    let places =
+        |end: f64| stands_of_strips(&[road(&[(0.0, 0.0), (0.0, 25.0 + end)], 100.0, None)]);
+    let exact = places(0.0);
+    for off in [-LAST_DIGIT_M, LAST_DIGIT_M] {
+        let moved = places(off);
+        assert_eq!(moved.len(), exact.len(), "{off}");
+        for (a, b) in exact.iter().zip(&moved) {
+            assert!((a.at.1 - b.at.1).abs() < 1e-6, "{off}: {a:?}, {b:?}");
+        }
+    }
 }
 
 #[test]

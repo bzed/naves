@@ -1475,6 +1475,7 @@ fn a_bridge_that_stands_below_the_limit_meets_every_road_it_crosses() {
     let water = BridgeWater {
         lines: &[],
         in_water: &|_| false,
+        upper: &[],
     };
     assert_eq!(over_crossings(&g).len(), 2, "{:?}", ids(&g));
     let (out, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
@@ -1530,6 +1531,7 @@ fn a_bridge_that_stands_above_the_limit_keeps_its_overpass() {
     let water = BridgeWater {
         lines: &[],
         in_water: &|_| false,
+        upper: &[],
     };
     let (out, levelled) = level_low_crossings(&g, &ground, &water);
     assert!(levelled.is_empty(), "{levelled:?}");
@@ -1550,6 +1552,7 @@ fn water_under_the_bridge_keeps_the_crossing_its_overpass() {
     let water = BridgeWater {
         lines: std::slice::from_ref(&stream),
         in_water: &|_| false,
+        upper: &[],
     };
     let (out, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
     assert!(levelled.is_empty(), "{levelled:?}");
@@ -1609,6 +1612,7 @@ fn the_ramp_of_a_level_crossing_is_dropped() {
     let water = BridgeWater {
         lines: &[],
         in_water: &|_| false,
+        upper: &[],
     };
     let g = build_graph(&crossing_with_a_ramp());
     assert!(
@@ -1659,6 +1663,7 @@ fn a_ramp_that_serves_a_third_road_stays() {
     let water = BridgeWater {
         lines: &[],
         in_water: &|_| false,
+        upper: &[],
     };
     let g = build_graph(&features);
     let (levelled_graph, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
@@ -1679,6 +1684,7 @@ fn a_ramp_between_two_roads_that_do_not_cross_level_stays() {
     let water = BridgeWater {
         lines: &[],
         in_water: &|_| false,
+        upper: &[],
     };
     let g = build_graph(&crossing_with_a_ramp());
     let ground = |p: (f64, f64)| {

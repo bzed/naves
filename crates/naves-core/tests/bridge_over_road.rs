@@ -183,6 +183,7 @@ fn fits_over_water(
         &BridgeWater {
             lines: water,
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     )
@@ -1027,6 +1028,7 @@ fn fits_over_a_stream(
         &BridgeWater {
             lines: &[stream(3.0)],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     )
@@ -1490,6 +1492,7 @@ fn a_bridge_with_no_ground_at_its_ends_has_no_bridge_line() {
         &BridgeWater {
             lines: &[stream(20.0)],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     );

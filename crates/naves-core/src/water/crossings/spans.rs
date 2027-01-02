@@ -6,9 +6,9 @@
 use super::fords::ford_zone;
 use super::{
     BTreeMap, BTreeSet, CROSSING_REACH_MAX_M, CULVERT_CLEAR_M, CrossLine, CrossingKind, Feature,
-    FlowNetwork, FordZone, LeftOut, NO_NODE, Pt, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, Rails,
-    Reach, ReachSpan, RoadGraph, SpanKind, Stretch, TRACKBED_PATH_M, WALK_STEP_M, WaterCrossing,
-    cross_lines, segment_at,
+    FlowNetwork, FordZone, LeftOut, NO_NODE, Part, Passage, Pt, RAIL_BED_DOUBLE_M,
+    RAIL_BED_SINGLE_M, Rails, Reach, ReachSpan, RoadGraph, SpanKind, Stretch, TRACKBED_PATH_M,
+    WALK_STEP_M, WaterCrossing, cross_lines, segment_at,
 };
 
 /// A reach's line with the metres along it of each of its points.
@@ -140,6 +140,9 @@ impl Span<'_> {
     }
 }
 
+/// Two crossings with less open water than this between them share one culvert, in metres.
+const OPEN_MIN_M: f64 = 6.0;
+
 /// The cosine of the most a road may turn at a node and still go straight on (60 degrees).
 const THROUGH_COS: f64 = 0.5;
 
@@ -199,7 +202,7 @@ pub fn leave_out(
         }
     }
     for spans in out.spans.values_mut() {
-        join_spans(spans, Some(2.0 * CROSSING_REACH_MAX_M));
+        join_spans(spans, Some(2.0 * CROSSING_REACH_MAX_M), OPEN_MIN_M);
     }
     // a road past the cap of a chain of crossings is not dug through: it keeps the water under itself out
     let beyond: Vec<(String, ReachSpan)> = own
@@ -229,7 +232,7 @@ pub fn leave_out(
         }
     }
     for spans in out.spans.values_mut() {
-        join_spans(spans, None);
+        join_spans(spans, None, 0.01);
     }
     out
 }
@@ -382,6 +385,10 @@ fn take(
     }
     out.capped += usize::from(span.capped);
     let found = span.found;
+    if crossing.kind == CrossingKind::Culvert {
+        let passage = passage_of(crossing, crossed.net, &found, &near, half);
+        out.passages.push(passage);
+    }
     for &(index, from_m, to_m) in &found {
         let Some(reach) = crossed.net.reaches.get(index) else {
             continue;
@@ -402,6 +409,51 @@ fn take(
     {
         out.fords.push(zone);
     }
+}
+
+/// The way of the water under the line of a culvert `crossing`: the pieces of the reaches `found`, the segments `near` of the
+/// line and its half width.
+fn passage_of(
+    crossing: &WaterCrossing,
+    net: &FlowNetwork,
+    found: &[(usize, f64, f64)],
+    near: &[(Pt, Pt)],
+    half_m: f64,
+) -> Passage {
+    let parts = found
+        .iter()
+        .filter_map(|&(index, from_m, to_m)| {
+            let reach = net.reaches.get(index)?;
+            Some((reach.id.clone(), from_m, to_m))
+        })
+        .collect();
+    Passage {
+        crossing: crossing.clone(),
+        parts: joined_parts(parts),
+        line: near.to_vec(),
+        half_m,
+    }
+}
+
+/// The pieces of the reaches `found`, those of one reach that touch made one, in the order they were found.
+fn joined_parts(found: Vec<(String, f64, f64)>) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::new();
+    for (reach, from_m, to_m) in found {
+        let touches = |part: &&mut Part| {
+            part.reach == reach && from_m <= part.to_m + TIE_M && to_m + TIE_M >= part.from_m
+        };
+        if let Some(part) = out.iter_mut().find(touches) {
+            part.from_m = part.from_m.min(from_m);
+            part.to_m = part.to_m.max(to_m);
+        } else {
+            out.push(Part {
+                reach,
+                from_m,
+                to_m,
+            });
+        }
+    }
+    out
 }
 
 /// The line `line` and the lines that carry its road on through an end node at most `next_m` from the crossing `at`:
@@ -470,8 +522,9 @@ fn heading_from(points: &[Pt], from_start: bool, reach_m: f64) -> Option<Pt> {
 }
 
 /// Joins the spans of one reach that overlap or touch, each kind apart. With `cap_m` a joined span reaches at most
-/// that far from where it starts: what crossings beyond it would take stays water.
-fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>) {
+/// that far from where it starts: what crossings beyond it would take stays water. Spans a culvert leaves less than `open_m`
+/// of water between are one as well.
+fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>, open_m: f64) {
     spans.retain(|s| s.from_m.is_finite() && s.to_m.is_finite() && s.from_m <= s.to_m);
     spans.sort_by(|a, b| {
         (a.kind == SpanKind::Ford)
@@ -485,7 +538,15 @@ fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>) {
     let bits = |&((ax, ay), (bx, by)): &(Pt, Pt)| [ax, ay, bx, by].map(f64::to_bits);
     for mut next in spans.drain(..) {
         match out.last_mut() {
-            Some(last) if last.kind == next.kind && next.from_m <= reached + 0.01 => {
+            Some(last)
+                if last.kind == next.kind
+                    && next.from_m
+                        <= reached
+                            + match next.kind {
+                                SpanKind::LeftOut => open_m,
+                                SpanKind::Ford => 0.01,
+                            } =>
+            {
                 reached = reached.max(next.to_m);
                 let end = cap_m.map_or(f64::INFINITY, |cap| last.from_m + cap);
                 if next.from_m > end {

@@ -291,6 +291,7 @@ fn a_small_street_bridge_gives_way_to_a_tertiary_road_in_a_level_crossing() {
         let water = BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         };
         let (_, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
         assert_eq!(levelled.len(), 1, "{levelled:?}");

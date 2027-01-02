@@ -9,9 +9,11 @@ use std::collections::BTreeMap;
 
 use naves_core::bridgeground::BridgeSpan;
 use naves_core::catalog::{PartShape, Slab};
-use naves_core::corridor::{Pt, WaterClass};
+use naves_core::corridor::{Channel, Pt, WaterClass};
 use naves_core::heightmap::Heightmap;
 use naves_core::profile::RoadStrip;
+use naves_core::water::BANK_FREEBOARD_M;
+use naves_core::water::crossings::Part;
 use naves_core::water::levels::Levels;
 use naves_core::water::network::{FlowNetwork, NodeRef};
 use naves_core::water::openings::{Built, Closed, closed_rivers, open_rivers};
@@ -81,7 +83,7 @@ fn filled() -> Heightmap {
 }
 
 fn closed(net: &FlowNetwork, levels: &Levels, ground: &Heightmap) -> Vec<Closed> {
-    closed_rivers(net, levels, 400.0, &|p: Pt, surface| {
+    closed_rivers(net, levels, &[], 400.0, &|p: Pt, surface| {
         ground.sample_game(p.0, p.1) < surface - 0.03
     })
 }
@@ -119,7 +121,7 @@ fn a_river_that_the_fill_closes_under_a_bridge_is_opened() {
         slab: None,
     };
     let mut ground = before.clone();
-    let dug = open_rivers(&mut ground, &net, &levels, &built, &|_| false).dug;
+    let dug = open_rivers(&mut ground, &net, &levels, &[], &built, &|_| false).dug;
     assert!(!dug.is_empty());
     assert_eq!(closed(&net, &levels, &ground), []);
     assert!(
@@ -153,7 +155,7 @@ fn a_river_is_led_through_the_opening_beside_its_line() {
         decks: &decks,
         slab: None,
     };
-    let _ = open_rivers(&mut ground, &net, &levels, &built, &|_| false);
+    let _ = open_rivers(&mut ground, &net, &levels, &[], &built, &|_| false);
     assert_eq!(closed(&net, &levels, &ground), []);
     assert!(sag(&ground, 199.0, 212.0) <= 0.3 + 1e-6);
 }
@@ -179,7 +181,7 @@ fn nothing_is_dug_where_the_road_would_get_a_hole_or_the_ground_is_not_free() {
             slab: None,
         };
         let mut ground = filled();
-        let dug = open_rivers(&mut ground, &net, &levels, &built, &|_| held).dug;
+        let dug = open_rivers(&mut ground, &net, &levels, &[], &built, &|_| held).dug;
         assert!(
             dug.is_empty(),
             "{name}: {:?}",
@@ -216,11 +218,80 @@ fn a_fill_over_the_place_where_two_reaches_meet_is_one_closed_place() {
         2,
         "told for each reach"
     );
-    let _ = open_rivers(&mut ground, &net, &levels, &built, &|_| false);
+    let _ = open_rivers(&mut ground, &net, &levels, &[], &built, &|_| false);
     assert_eq!(closed(&net, &levels, &ground), []);
 }
 
+#[test]
+fn two_bridged_parts_of_a_stream_are_two_closed_places() {
+    let (mut net, levels) = river(200.0);
+    net.reaches[0].class = WaterClass::Stream;
+    let part = |from_m: f64, to_m: f64| Part {
+        reach: "1#0".to_owned(),
+        from_m,
+        to_m,
+    };
+    // closed from 68 to 72 m and from 128 to 132 m, and open between them, where no part lies
+    let wet = |p: Pt, _: f64| {
+        let along = p.0 - 100.0;
+        (along - 70.0).abs() > 2.0 && (along - 130.0).abs() > 2.0
+    };
+    let parts = [part(30.0, 70.0), part(130.0, 170.0)];
+    let found = closed_rivers(&net, &levels, &parts, 400.0, &wet);
+    let spans: Vec<(f64, f64)> = found.iter().map(|c| (c.from_m, c.to_m)).collect();
+    assert_eq!(spans, [(68.0, 70.0), (130.0, 132.0)]);
+}
+
 /// The slab of the game's panels.
+#[test]
+fn a_stream_is_opened_where_it_is_bridged_and_no_deeper_than_its_bed() {
+    let (mut net, mut levels) = river(200.0);
+    net.reaches[0].class = WaterClass::Stream;
+    net.reaches[0].channel = Channel::of(WaterClass::Stream, None);
+    // the water of a stream is drawn at its level
+    levels
+        .reach_surface
+        .insert("1#0".to_owned(), vec![(0.0, 98.0), (200.0, 98.0)]);
+    let (roads, decks) = bridge(195.0, 205.0);
+    let built = Built {
+        roads: &roads,
+        rails: &[],
+        decks: &decks,
+        slab: None,
+    };
+    let under = |from_m: f64, to_m: f64| {
+        vec![Part {
+            reach: "1#0".to_owned(),
+            from_m,
+            to_m,
+        }]
+    };
+    for (parts, opens) in [
+        (Vec::new(), false),
+        (under(10.0, 50.0), false),
+        (under(80.0, 120.0), true),
+    ] {
+        let mut ground = filled();
+        let wet = |ground: &Heightmap| {
+            let ground = ground.clone();
+            move |p: Pt, surface: f64| ground.sample_game(p.0, p.1) < surface - 0.03
+        };
+        let all = under(0.0, 200.0);
+        assert_eq!(
+            closed_rivers(&net, &levels, &all, 400.0, &wet(&ground)).len(),
+            1
+        );
+        let dug = open_rivers(&mut ground, &net, &levels, &parts, &built, &|_| false).dug;
+        assert_eq!(!dug.is_empty(), opens, "{parts:?}");
+        let left = closed_rivers(&net, &levels, &all, 400.0, &wet(&ground));
+        assert_eq!(left.is_empty(), opens, "{parts:?}: {left:?}");
+        let depth = net.reaches[0].channel.depth_m - BANK_FREEBOARD_M;
+        for vertex in dug {
+            assert!(f64::from(ground.h[vertex]) >= 98.0 - depth - 1e-3);
+        }
+    }
+}
+
 fn slab() -> Slab {
     Slab {
         model: "slab.p3d".to_owned(),
@@ -249,7 +320,7 @@ fn slabs_carry_the_road_before_a_deck_that_is_too_short() {
             slab: Some(&slab),
         };
         let mut ground = filled();
-        let opened = open_rivers(&mut ground, &net, &levels, &built, &|_| false);
+        let opened = open_rivers(&mut ground, &net, &levels, &[], &built, &|_| false);
         (ground, opened)
     };
     let (ground, opened) = open(&[]);

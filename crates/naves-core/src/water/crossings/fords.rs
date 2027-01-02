@@ -21,6 +21,9 @@ pub struct FordZone {
     pub at: Pt,
     /// The road's line near the crossing.
     road: Vec<(Pt, Pt)>,
+    /// The box of everything within [`FordZone::road_m`] of the road, its lowest and its highest corner: most places asked
+    /// for are far from a ford.
+    within: (Pt, Pt),
     /// The part of the reach's line under the road, as segments with the metres along the reach where each starts.
     water: Vec<(Pt, Pt, f64)>,
     /// How far from [`FordZone::road`] the zone reaches.
@@ -68,9 +71,13 @@ impl FordZone {
 
     /// Whether `p` lies on the road within the zone.
     fn on_road(&self, p: Pt) -> bool {
-        self.road
-            .iter()
-            .any(|&(a, b)| segment_at(p, a, b).0 <= self.road_m)
+        let (lo, hi) = self.within;
+        (lo.0..=hi.0).contains(&p.0)
+            && (lo.1..=hi.1).contains(&p.1)
+            && self
+                .road
+                .iter()
+                .any(|&(a, b)| segment_at(p, a, b).0 <= self.road_m)
     }
 
     /// Whether `p` lies on the road and in the channel at the ford: the banks there are the road's to shape.
@@ -378,12 +385,30 @@ pub(super) fn ford_zone(
         reach: crossing.reach.clone(),
         at: crossing.at,
         road: near.to_vec(),
+        within: box_around(near, road_m),
         water,
         road_m,
         bed_half_m: bed_half,
         top_half_m: bed_half + channel.depth_m / channel.bank_slope.max(1e-3),
         depth_m: ford_depth(channel.depth_m),
     })
+}
+
+/// The box of everything within `reach_m` of the segments of `line`, a little more for the last bits of a distance.
+fn box_around(line: &[(Pt, Pt)], reach_m: f64) -> (Pt, Pt) {
+    let out = reach_m + 1e-3;
+    let none = (
+        (f64::INFINITY, f64::INFINITY),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    line.iter()
+        .flat_map(|&(a, b)| [a, b])
+        .fold(none, |(lo, hi), p| {
+            (
+                (lo.0.min(p.0 - out), lo.1.min(p.1 - out)),
+                (hi.0.max(p.0 + out), hi.1.max(p.1 + out)),
+            )
+        })
 }
 
 #[cfg(test)]
