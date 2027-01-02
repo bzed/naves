@@ -62,7 +62,7 @@ decided before the land cover, and the snow line reaches only its rock: a ridge 
 A footpath, cycleway or another painted line whose own `surface` tag says paved (`asphalt`, `paved`, `concrete`,
 paving stones, sett, cobblestone and their variants) is painted with **tarmac** where it runs over a **settlement** (a
 village, a town, a farmyard or an industrial area) or over ground that is paved already, such as a paved square or
-another paved path it crosses. So the pavement of a town stays paving instead of turning
+another paved path it crosses. A path of earth that crosses it does not cut it. So the pavement of a town stays paving instead of turning
 into brown earth. Anywhere else it is painted as before, in brown earth: a paved path across a field is still a trace
 on the ground, not a road. A path that only touches a settlement with part of its line changes the ground where it
 lies on it, cell by cell. `roads.paved_path_m` in `build/report.json` counts the metres of a paved footpath painted

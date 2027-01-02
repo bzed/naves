@@ -361,6 +361,27 @@ fn paved_footpaths_that_cross_and_one_over_a_paved_place_stay_paving() {
 }
 
 #[test]
+fn a_gravel_path_that_crosses_a_paved_one_leaves_it_paved_in_either_order() {
+    let paved = path_on(10, &[(120.0, 150.0), (280.0, 150.0)], Some(Paving::Paved));
+    let gravel = path_on(11, &[(200.0, 110.0), (200.0, 190.0)], Some(Paving::Unpaved));
+    for order in [
+        [paved.clone(), gravel.clone()],
+        [gravel.clone(), paved.clone()],
+    ] {
+        let mut surfaces = grass();
+        surfaces.fill_polygon(
+            &square(100.0, 100.0, 300.0, 300.0),
+            &[],
+            SurfaceClass::Settlement,
+        );
+        let painting = paint_paths_with(&mut surfaces, &order, &[]);
+        assert_eq!(surfaces.at(200.0, 150.0), SurfaceClass::Tarmac, "crossing");
+        assert_eq!(surfaces.at(200.0, 120.0), SurfaceClass::Soil, "the gravel");
+        assert_eq!((painting.paved_m, painting.earth_m), (160.0, 0.0));
+    }
+}
+
+#[test]
 fn paths_are_painted_as_before_without_lots() {
     let aisle = path(10, &[(120.0, 150.0), (280.0, 150.0)], true);
     let mut surfaces = grass();

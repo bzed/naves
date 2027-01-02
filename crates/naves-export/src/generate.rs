@@ -11308,10 +11308,10 @@ pub struct PathPaving {
 ///
 /// A path whose own `surface` tag says paved is painted with [`SurfaceClass::Tarmac`] where the ground under it is a
 /// settlement ([`SurfaceClass::Settlement`]: a village, a farmyard, an industrial area) or paved already, and with brown
-/// earth everywhere else, so that a paved footpath or cycleway through a town stays paving there. A tile has four material slots, so a
-/// tile whose palette has no room for tarmac draws those cells as soil whatever is painted here; the ground report
-/// counts it ([`SurfaceClass::Tarmac`] merged into its nearest class) and the figures of [`PathPaving`] say how much of
-/// the line this rule reached.
+/// earth everywhere else, so that a paved footpath or cycleway through a town stays paving there, also where a path of
+/// earth crosses it. A tile has four material slots, so a tile whose palette has no room for tarmac draws those cells as
+/// soil whatever is painted here; the ground report counts it ([`SurfaceClass::Tarmac`] merged into its nearest class)
+/// and the figures of [`PathPaving`] say how much of the line this rule reached.
 pub fn paint_paths_with(
     surfaces: &mut SurfaceGrid,
     features: &[Feature],
@@ -11320,39 +11320,40 @@ pub fn paint_paths_with(
     let _span = tracing::debug_span!("fn.generate.paint_paths").entered();
     let cell = surfaces.cell_m;
     let mut painting = PathPaving::default();
-    for feature in features {
-        if let FeatureKind::Path {
-            width_m,
-            street,
-            paving,
-            ..
-        } = feature.kind
-        {
-            if street && line_in_lots(&feature.points, lots) {
-                continue;
+    let painted: Vec<(&Feature, f64, bool)> = features
+        .iter()
+        .filter_map(|feature| match feature.kind {
+            FeatureKind::Path {
+                width_m,
+                street,
+                paving,
+                ..
+            } if !(street && line_in_lots(&feature.points, lots)) => {
+                Some((feature, width_m, paving == Some(Paving::Paved)))
             }
-            let paved = paving == Some(Paving::Paved);
-            if paved {
-                let (over, rest) = settlement_length(surfaces, &feature.points, cell);
-                painting.paved_m += over;
-                painting.earth_m += rest;
-            }
-            for span in surfaces.stroke_spans(&feature.points, width_m) {
-                for col in span.from..span.to {
-                    let Some(index) = surfaces.cell_index(col, span.row) else {
-                        continue;
-                    };
-                    let class = if paved && surfaces.class_of(index).is_some_and(takes_paving) {
-                        SurfaceClass::Tarmac
-                    } else {
-                        SurfaceClass::Soil
-                    };
-                    surfaces.set_class(index, class);
-                    surfaces.set_edge(index, 0);
-                    surfaces.clear_edited(index);
-                }
-            }
+            _ => None,
+        })
+        .collect();
+    // what takes paving is read from the ground before any path is painted, so the order of the ways does not matter
+    let mut pavement: Vec<usize> = Vec::new();
+    for &(feature, width_m, _) in painted.iter().filter(|(_, _, paved)| *paved) {
+        let (over, rest) = settlement_length(surfaces, &feature.points, cell);
+        painting.paved_m += over;
+        painting.earth_m += rest;
+        for span in surfaces.stroke_spans(&feature.points, width_m) {
+            pavement.extend(
+                (span.from..span.to)
+                    .filter_map(|col| surfaces.cell_index(col, span.row))
+                    .filter(|&index| surfaces.class_of(index).is_some_and(takes_paving)),
+            );
         }
+    }
+    for &(feature, width_m, _) in &painted {
+        surfaces.stroke_hard(&feature.points, width_m, SurfaceClass::Soil);
+    }
+    // the paving comes last: a path of earth that crosses it does not cut it
+    for index in pavement {
+        surfaces.set_class(index, SurfaceClass::Tarmac);
     }
     painting
 }

@@ -499,15 +499,15 @@ after, its grades, relaxation steps, earthwork, outcome, the kept reason and its
 the tight length before and after, the largest move and the legs steeper than drawn. The progress output (also the one
 the MCP `build` tool returns) has a line `Planning the tight curves (0.4 s)` with the time the stage took.
 
-**Lots: a car park, a camp site or a square gets one surface and smooth ground .** Car parks,
+**Lots: a car park, a camp site or a square gets one surface and smooth ground.** Car parks,
 camp sites, places where people walk and similar areas are *lots*: an area tagged `amenity=parking`,
 `amenity=tourist_bus_parking`, `highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`, a `highway=pedestrian`
 tagged `area=yes`, and a `place=square` whose own `surface` says paved. In short: a lot gets one surface (grass, soil or
 tarmac, see above: tarmac only where the lot's own tag says paved or where it is a paved place like a square, because a
 tarmac layer of its own does not show in the game), the roads inside it are removed, and an access road is kept and
-ends just inside it. A place where people walk is paved ground by itself, so a pedestrian area and a square get the
-tarmac even without a `surface` tag; a square of gravel or grass is no lot at all and stays the ground OpenStreetMap
-draws. Such a place is flattened like a car park, holds footpaths on its surface and has no parking on it. The lot step
+ends just inside it. A pedestrian area is paved ground by itself: it gets the tarmac even without a `surface` tag, unless
+its own tag says something else (`surface=grass` stays grass). A square needs a `surface` tag that says paved; without
+one, or with gravel or grass, it is no lot at all and stays the ground OpenStreetMap draws. Such a place is flattened like a car park, holds footpaths on its surface and has no parking on it. The lot step
 runs before every other step of the clean-up:
 - The streets inside a lot are not built, whatever their tags: aisles, driveways and yard roads become neither road
   pieces nor painted paths. A footway or cycleway through a lot stays painted, on top of the lot's surface, and a

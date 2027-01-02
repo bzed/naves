@@ -13,7 +13,7 @@
 //!   lines and areas apart. `WAY square N paved N` counts the `place=square` of the copy and those that say they are
 //!   paved.
 //! - `ROAD km <family> K` per family: the kilometres of road the build laid, and `ROAD pedestrian_km K` for the
-//!   stretches whose ways are pedestrian lines.
+//!   stretches of them that hold a pedestrian line.
 //! - `FINDING <rule> N` per rule: the findings of the build.
 //! - `LOT <kind> N area_m2 A` per kind of lot, and `LOT paved N area_m2 A` over the lots that got tarmac.
 //! - `STATS <json>`: every figure of the roads, as `build/report.json` has them (`roads`).
@@ -33,7 +33,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use naves_core::features::FeatureKind;
 use naves_core::heightmap::MapGeo;
 use naves_core::lot::{Paving, paving};
 use naves_core::osm::ways_from;
@@ -41,7 +40,7 @@ use naves_core::osmcopy::project_copy;
 use naves_core::project::Project;
 use naves_core::roadnet::polyline_length;
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
-use naves_export::generate::{Generated, Stages, generate_with};
+use naves_export::generate::{Generated, Stages, generate_with, lot_classes};
 use naves_export::tools::Tools;
 
 fn main() {
@@ -67,11 +66,11 @@ fn main() {
         println!("ROAD km {family} {km:.3}");
     }
     let pedestrian_km: f64 = generated
-        .features
+        .road_graph
         .iter()
-        .filter(|f| pedestrian.contains(&f.way_id))
-        .filter(|f| matches!(f.kind, FeatureKind::Road { .. }))
-        .map(|f| polyline_length(&f.points))
+        .flat_map(|graph| &graph.stretches)
+        .filter(|stretch| stretch.ways.iter().any(|way| pedestrian.contains(way)))
+        .map(|stretch| polyline_length(&stretch.points))
         .sum::<f64>()
         / 1000.0;
     println!("ROAD pedestrian_km {pedestrian_km:.3}");
@@ -136,11 +135,13 @@ fn lots(generated: &Generated) {
     let mut kinds: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
     let mut paved = (0, 0.0);
     if let Some(lots) = generated.lots.as_ref() {
+        // as they are painted: a lot that only a street beside it makes paved is soil
+        let painted: BTreeMap<String, SurfaceClass> = lot_classes(lots).into_iter().collect();
         for lot in &lots.assessed {
             let entry = kinds.entry(lot.area.kind.id()).or_default();
             entry.0 += 1;
             entry.1 += lot.area.area_m2;
-            if lots.class_of(&lot.area.id) == Some(SurfaceClass::Tarmac) {
+            if painted.get(&lot.area.id) == Some(&SurfaceClass::Tarmac) {
                 paved.0 += 1;
                 paved.1 += lot.area.area_m2;
             }
