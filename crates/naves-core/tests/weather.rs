@@ -123,36 +123,52 @@ fn a_project_file_without_weather_has_none() {
 #[test]
 fn a_temperature_above_the_knee_comes_down_softly() {
     // the knee is five degrees under the limit; up to it nothing changes, and the cold side is never touched
-    assert!(close(soft_max_temp(-40.0, 30.0), -40.0));
-    assert!(close(soft_max_temp(0.0, 30.0), 0.0));
-    assert!(close(soft_max_temp(25.0, 30.0), 25.0));
+    assert!(close(soft_max_temp(-40.0, -20.0, 30.0), -40.0));
+    assert!(close(soft_max_temp(0.0, -20.0, 30.0), 0.0));
+    assert!(close(soft_max_temp(25.0, -20.0, 30.0), 25.0));
     // a hotter month comes towards the limit without reaching it: Nasdara's mean daily maximum of July is 38.4 °C
-    let july = soft_max_temp(38.4, 30.0);
+    let july = soft_max_temp(38.4, -20.0, 30.0);
     assert!(
         close(july, 25.0 + 5.0 * (1.0 - (-13.4_f64 / 5.0).exp())),
         "{july}"
     );
     assert!(july > 29.0 && july < 30.0, "{july}");
-    let june = soft_max_temp(34.0, 30.0);
+    let june = soft_max_temp(34.0, -20.0, 30.0);
     assert!(june > 25.0 && july > june, "{june} {july}");
     // monotone, and never above the limit
     let mut before = f64::NEG_INFINITY;
     for temp_c in [
         -40.0, -5.0, 0.0, 25.0, 25.1, 26.0, 28.0, 30.0, 32.0, 38.4, 45.0, 60.0,
     ] {
-        let capped = soft_max_temp(temp_c, 30.0);
+        let capped = soft_max_temp(temp_c, -20.0, 30.0);
         assert!(capped >= before, "{temp_c}");
         assert!(capped <= 30.0, "{temp_c}: {capped}");
         before = capped;
     }
     // a limit of the project's own counts the same way
     assert!(close(
-        soft_max_temp(38.4, 25.0),
+        soft_max_temp(38.4, -20.0, 25.0),
         20.0 + 5.0 * (1.0 - (-18.4_f64 / 5.0).exp())
     ));
     // a value that is not a number stays one, and no limit means no limit
-    assert!(soft_max_temp(f64::NAN, 30.0).is_nan());
-    assert!(close(soft_max_temp(30.0, f64::NAN), 30.0));
+    assert!(soft_max_temp(f64::NAN, -20.0, 30.0).is_nan());
+    assert!(close(soft_max_temp(30.0, -20.0, f64::NAN), 30.0));
+}
+
+/// In a range narrower than twice the knee the months inside it stay inside it and apart: none falls below the lowest
+/// temperature, where the script's clamp would make them equal.
+#[test]
+fn a_narrow_range_keeps_its_months_apart() {
+    let months = [20.5, 21.0, 21.5, 22.0, 30.0].map(|t| soft_max_temp(t, 20.0, 22.0));
+    assert!(
+        months.iter().all(|&t| (20.0..=22.0).contains(&t)),
+        "{months:?}"
+    );
+    assert!(
+        months.windows(2).all(|pair| pair[0] < pair[1]),
+        "{months:?}"
+    );
+    assert!(close(soft_max_temp(25.0, 22.0, 22.0), 22.0));
 }
 
 /// Every value out of range is refused with a message that names the field.

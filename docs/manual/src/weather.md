@@ -54,7 +54,8 @@ The upper limit is where a resting player in light clothes starts to overheat: t
 comfort of the air alone as `(T − 24) / 40`, and the first heat warning comes at 0.15, which is 30 °C. The months of
 the table are not cut at it: up to 5 °C under the limit a month keeps its value, and above that it comes down towards
 the limit (`knee + 5 · (1 − exp(−(T − knee) / 5))` with `knee = max_temp_c − 5`), so a July of 38.4 °C comes to
-29.7 °C and stays warmer than June. The night of a month goes through the same function and stays below its day. A
+29.7 °C and stays warmer than June. Where your two limits lie less than 10 °C apart, half of that distance counts
+instead of the 5 °C. The night of a month goes through the same function and stays below its day. A
 `max_temp_c` you set yourself counts the same way.
 
 The game then adds its own effects on top of that base: cloud cover, wind and fog change what a player and a

@@ -311,9 +311,12 @@ fn script_hot_months_come_down_to_the_limit_softly() {
     }
     // a month under the knee is the table's value, a hot one is what the function makes of it
     assert!((day[0] - 20.0).abs() < 1e-3, "{day:?}");
-    assert!((day[6] - soft_max_temp(38.4, 30.0)).abs() < 1e-3, "{day:?}");
     assert!(
-        (night[6] - soft_max_temp(26.4, 30.0)).abs() < 1e-3,
+        (day[6] - soft_max_temp(38.4, -20.0, 30.0)).abs() < 1e-3,
+        "{day:?}"
+    );
+    assert!(
+        (night[6] - soft_max_temp(26.4, -20.0, 30.0)).abs() < 1e-3,
         "{night:?}"
     );
     // the order of the months holds: June under July, July under the limit, and warmer than the months beside it
@@ -339,7 +342,10 @@ fn script_hot_months_come_down_to_a_limit_of_the_project() {
     for (index, &d) in day.iter().enumerate() {
         assert!(d <= 25.0, "month {}: {d}", index + 1);
     }
-    assert!((day[6] - soft_max_temp(38.4, 25.0)).abs() < 1e-3, "{day:?}");
+    assert!(
+        (day[6] - soft_max_temp(38.4, -20.0, 25.0)).abs() < 1e-3,
+        "{day:?}"
+    );
 }
 
 #[test]

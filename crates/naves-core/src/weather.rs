@@ -381,22 +381,27 @@ pub fn lapse_per_100m(temp_c: f64, humidity: f64) -> f64 {
         + (moist_lapse_per_100m(temp_c) - DRY_LAPSE_PER_100M) * humidity.clamp(0.0, 1.0)
 }
 
-/// `temp_c` brought down softly to `max_temp_c`, in °C.
+/// `temp_c` brought down softly to `max_temp_c`, in °C, on a map whose lowest temperature is `min_temp_c`.
 ///
-/// Up to a knee of five degrees under the limit the value is unchanged; above it the value is
-/// `knee + 5 · (1 - exp(-(t - knee) / 5))`, which rises with `t` and stays below the limit without reaching it. A
+/// Up to a knee of five degrees under the limit (half of the range between the two limits where that is less, so that
+/// no value inside a narrow range is pushed below it) the value is unchanged; above it the value is
+/// `knee + 5 · (1 - exp(-(t - knee) / 5))` (with that half instead of 5), which rises with `t` and stays below the limit without reaching it. A
 /// limit that clamped instead would put every hot month on the limit, and a desert's July would be as warm as its
 /// June. The cold side is not touched, and a value that is not a number stays one.
 #[must_use]
-pub fn soft_max_temp(temp_c: f64, max_temp_c: f64) -> f64 {
+pub fn soft_max_temp(temp_c: f64, min_temp_c: f64, max_temp_c: f64) -> f64 {
     if !max_temp_c.is_finite() || temp_c.is_nan() {
         return temp_c;
     }
-    let knee = max_temp_c - SOFT_LIMIT_KNEE_C;
+    let depth = SOFT_LIMIT_KNEE_C.min((max_temp_c - min_temp_c) / 2.0);
+    let knee = max_temp_c - depth;
     if temp_c <= knee {
         return temp_c;
     }
-    knee + SOFT_LIMIT_KNEE_C * (1.0 - (-(temp_c - knee) / SOFT_LIMIT_KNEE_C).exp())
+    if depth <= 0.0 {
+        return max_temp_c;
+    }
+    knee + depth * (1.0 - (-(temp_c - knee) / depth).exp())
 }
 
 /// How saturated the air of a month counts, from 0 to 1, for a mean relative humidity of `rel_humidity`.

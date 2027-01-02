@@ -285,7 +285,7 @@ fn class_body(project: &Project) -> String {
     body.push_str(NO_WEATHER_BODY);
     body.push('\n');
     if let Some(real) = &weather.real {
-        body.push_str(&real_init_block(real, weather.max_temp_c));
+        body.push_str(&real_init_block(real, weather));
         body.push_str(BASE_TEMP_BLOCK);
         body.push_str(LAPSE_POSITION_BLOCK);
         body.push_str(WEATHER_MACHINE_BLOCK);
@@ -339,9 +339,9 @@ fn limits_block(project: &Project, weather: &WeatherSettings) -> String {
 
 /// The `Init` of a map with a table, the month it keeps and the moist lapse rate its temperature needs.
 ///
-/// The day and the night of a month come down towards `max_temp_c` with [`soft_max_temp`], which keeps a hot month
+/// The day and the night of a month come down towards the highest temperature of `limits` with [`soft_max_temp`], which keeps a hot month
 /// warmer than the mild ones and never reaches the limit; the script's own clamp is the last guard.
-fn real_init_block(real: &RealWeather, max_temp_c: f64) -> String {
+fn real_init_block(real: &RealWeather, limits: &WeatherSettings) -> String {
     let sun = sun_times(real.lat);
     let sunrise_jan = sun.sunrise_jan;
     let sunset_jan = sun.sunset_jan;
@@ -352,13 +352,13 @@ fn real_init_block(real: &RealWeather, max_temp_c: f64) -> String {
         real.t_min_c
             .iter()
             .copied()
-            .map(|t| soft_max_temp(t, max_temp_c)),
+            .map(|t| soft_max_temp(t, limits.min_temp_c, limits.max_temp_c)),
     );
     let t_max = month_list(
         real.t_max_c
             .iter()
             .copied()
-            .map(|t| soft_max_temp(t, max_temp_c)),
+            .map(|t| soft_max_temp(t, limits.min_temp_c, limits.max_temp_c)),
     );
     let humidity = month_list(real.rel_humidity.iter().copied().map(humidity_baseline));
     let snow_share = month_list(real.snow_share.iter().copied());
