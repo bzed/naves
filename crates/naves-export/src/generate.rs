@@ -664,6 +664,26 @@ pub struct Generated {
     /// The road graph the roads were placed from: after the changes of the buildings and the clean-up, so what is joined
     /// to what as built. `None` unless [`Stages::keep_surroundings`] is on.
     pub road_graph: Option<RoadGraph>,
+    /// The water as it is built, for tools that measure it. `None` unless [`Stages::keep_surroundings`] is on, and on a map
+    /// with no water.
+    pub water_built: Option<WaterBuilt>,
+}
+
+/// The water of a build as it was built ([`Generated::water_built`]).
+#[derive(Debug, Clone)]
+pub struct WaterBuilt {
+    /// The flow network on the lines it is built on.
+    pub network: FlowNetwork,
+    /// The levels along it.
+    pub levels: naves_core::water::levels::Levels,
+    /// Where roads and railways cross it, and what was made there.
+    pub crossings: Vec<naves_core::water::crossings::WaterCrossing>,
+    /// What the crossings take of the reaches.
+    pub spans: naves_core::water::crossings::Spans,
+    /// The water that is laid.
+    pub sheets: Vec<naves_core::water::wet::WaterSheet>,
+    /// The roads as built, then the railways.
+    pub strips: Vec<RoadStrip>,
 }
 
 /// The roads of a project: nothing when it has none.
@@ -12468,6 +12488,26 @@ pub(crate) fn generate_in_pool(
     // ground free and are in the way of the poles, so it is made after them
     let surroundings = around.clone().filter(|_| stages.keep_surroundings);
     let road_graph = stages.keep_surroundings.then(|| roads.graph.clone());
+    let water_built = roads
+        .water
+        .as_ref()
+        .filter(|_| stages.keep_surroundings)
+        .map(|plan| WaterBuilt {
+            network: plan.network.clone(),
+            levels: plan.levels.clone(),
+            crossings: plan.crossings.clone(),
+            spans: plan.spans.clone(),
+            sheets: water_surfaces
+                .as_ref()
+                .map_or_else(Vec::new, |laid| laid.sheets.clone()),
+            strips: roads
+                .profiles
+                .strips
+                .iter()
+                .chain(&rail_track.strips)
+                .cloned()
+                .collect(),
+        });
     // the power lines: poles on the finished terrain, then the strips of their lines as built
     let power = if let Some(around) = around.as_mut().filter(|_| stages.power) {
         // its time, which `building-check walls` reads beside the findings of the wires
@@ -13223,6 +13263,7 @@ pub(crate) fn generate_in_pool(
         vegetation_heights,
         surroundings,
         road_graph,
+        water_built,
         vegetation_tilts,
         vegetation_report,
         water_report,
