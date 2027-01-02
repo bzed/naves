@@ -12,7 +12,8 @@
 //!   it asks for), by class of the water; how many have a pipe over the middle of the road, one at all, and how many show
 //!   both ends of their row of pipes (the ground just outside an end lies under the middle of the pipe);
 //! - `DRY`: the metres of the streams and rivers around those crossings where neither water can be seen nor a pipe lies, read
-//!   from the crossing both ways to the first water, and how many crossings have more than a metre of it;
+//!   from the crossing both ways to the first water, also over the nodes of the network, and how many crossings have more
+//!   than a metre of it;
 //! - `RULE`: the findings by rule;
 //! - with `--list`, a `LACKS` line for every crossing without a pipe over the middle of the road, with a shut end or with a
 //!   dry metre;
@@ -39,7 +40,7 @@ use naves_core::heightmap::Heightmap;
 use naves_core::project::Project;
 use naves_core::rail::point_along;
 use naves_core::water::crossings::{CrossingKind, WaterCrossing};
-use naves_core::water::network::Reach;
+use naves_core::water::network::{FlowNetwork, NodeRef, Reach};
 use naves_core::water::wet::Sheets;
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{Generated, Stages, WaterBuilt, generate_with};
@@ -98,13 +99,15 @@ impl LaidPipe {
         along.abs() <= self.half_length + slack && across <= self.half_width + aside
     }
 
+    /// How much higher it lies next to `p` than in its middle.
+    fn lift_at(&self, p: Pt) -> f64 {
+        let along = self.along_across(p).0;
+        self.rise * along.clamp(-self.half_length, self.half_length)
+    }
+
     /// The height of its middle line next to `p`.
     fn middle_at(&self, p: Pt) -> f64 {
-        let along = self
-            .along_across(p)
-            .0
-            .clamp(-self.half_length, self.half_length);
-        f64::midpoint(self.bottom, self.top) + self.rise * along
+        f64::midpoint(self.bottom, self.top) + self.lift_at(p)
     }
 
     /// Its two ends, `out` metres outside.
@@ -123,23 +126,25 @@ fn laid_pipes(built: &Generated, pipe: &Pipe) -> Vec<LaidPipe> {
     built
         .objects
         .iter()
-        .zip(built.heights.iter().zip(&built.pitches))
-        .filter(|(o, _)| o.id.as_ref().is_some_and(|id| id.preset == PIPE_PRESET))
-        .map(|(o, (height, pitch))| {
-            let along = if pipe.axis_x {
-                o.yaw + std::f64::consts::FRAC_PI_2
+        .zip(&built.heights)
+        .zip(built.pitches.iter().zip(&built.rolls))
+        .filter(|((o, _), _)| o.id.as_ref().is_some_and(|id| id.preset == PIPE_PRESET))
+        .map(|((o, height), (pitch, roll))| {
+            // a model along its x axis leans with its right side
+            let (along, lean) = if pipe.axis_x {
+                (o.yaw + std::f64::consts::FRAC_PI_2, -roll)
             } else {
-                o.yaw
+                (o.yaw, *pitch)
             };
-            let bottom = f64::from(*height) + pipe.bottom * o.scale / pitch.cos();
+            let bottom = f64::from(*height) + pipe.bottom * o.scale / lean.cos();
             LaidPipe {
                 middle: (o.x, o.y),
                 axis: along.sin_cos(),
-                half_length: pipe.length * o.scale / 2.0 * pitch.cos(),
+                half_length: pipe.length * o.scale / 2.0 * lean.cos(),
                 half_width: pipe.diameter * o.scale / 2.0,
                 bottom,
-                top: bottom + pipe.diameter * o.scale / pitch.cos(),
-                rise: pitch.tan(),
+                top: bottom + pipe.diameter * o.scale / lean.cos(),
+                rise: lean.tan(),
             }
         })
         .collect()
@@ -171,9 +176,60 @@ fn under_lines(water: &WaterBuilt) -> impl Iterator<Item = (&WaterCrossing, &Rea
     })
 }
 
+/// The places up (`way` -1) or down (`way` 1) the water from `along` metres on `reach`, every [`STEP_M`] as far as
+/// [`WALK_MAX_M`], each with the heading of the water there. It goes on over the nodes: down where the water goes, and
+/// up the largest of those that arrive, the first of them where they are alike. It ends at a lake and at the end of the water.
+fn walk<'n>(flow: &'n FlowNetwork, reach: &'n Reach, along: f64, way: f64) -> Vec<(Pt, Pt)> {
+    let mut found = Vec::new();
+    let (mut reach, mut along, mut out) = (reach, along + way * STEP_M / 2.0, STEP_M / 2.0);
+    while out < WALK_MAX_M {
+        let over = if way > 0.0 {
+            along - reach.length_m()
+        } else {
+            -along
+        };
+        if over > 0.0 {
+            let next = if way > 0.0 {
+                match &reach.downstream {
+                    Some(NodeRef::Reach(id, _)) => flow.reaches.iter().find(|r| r.id == *id),
+                    _ => None,
+                }
+            } else {
+                let arrives = |r: &&Reach| r.nodes[1] == reach.nodes[0];
+                let larger = |a: &'n Reach, b: &'n Reach| {
+                    if b.channel.bed_m > a.channel.bed_m {
+                        b
+                    } else {
+                        a
+                    }
+                };
+                flow.reaches.iter().filter(arrives).reduce(larger)
+            };
+            let Some(next) = next else { break };
+            reach = next;
+            along = if way > 0.0 {
+                over
+            } else {
+                next.length_m() - over
+            };
+            continue;
+        }
+        let (a, b) = (
+            point_along(&reach.points, along - 0.5),
+            point_along(&reach.points, along + 0.5),
+        );
+        let length = (b.0 - a.0).hypot(b.1 - a.1).max(1e-9);
+        let heading = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+        found.push((point_along(&reach.points, along), heading));
+        along += way * STEP_M;
+        out += STEP_M;
+    }
+    found
+}
+
 fn measure<'a>(
     crossing: &'a WaterCrossing,
-    reach: &Reach,
+    (flow, reach): (&FlowNetwork, &Reach),
     pipes: &[LaidPipe],
     sheets: &Sheets<'_>,
     ground: &Heightmap,
@@ -186,17 +242,9 @@ fn measure<'a>(
         })
         .collect();
     let led = |p: Pt| near.iter().any(|pipe| pipe.goes_by(p, 0.5, ASIDE_M));
-    let normal = {
-        let (a, b) = (
-            point_along(&reach.points, crossing.along_m - 0.5),
-            point_along(&reach.points, crossing.along_m + 0.5),
-        );
-        let length = (b.0 - a.0).hypot(b.1 - a.1).max(1e-9);
-        (-(b.1 - a.1) / length, (b.0 - a.0) / length)
-    };
-    let wet = |p: Pt| {
+    let wet = |p: Pt, heading: Pt| {
         [0.0, -0.6, 0.6, -1.2, 1.2].iter().any(|across| {
-            let q = (p.0 + normal.0 * across, p.1 + normal.1 * across);
+            let q = (p.0 - heading.1 * across, p.1 + heading.0 * across);
             sheets
                 .at(q)
                 .is_some_and(|(surface, _)| surface - ground.sample_game(q.0, q.1) > SEEN_M)
@@ -207,21 +255,14 @@ fn measure<'a>(
         .any(|pipe| pipe.goes_by(crossing.at, 0.3, ASIDE_M));
     let (mut dry_m, mut any) = (0.0, through);
     for way in [-1.0, 1.0] {
-        let mut out = STEP_M / 2.0;
-        while out < WALK_MAX_M {
-            let along = crossing.along_m + way * out;
-            if along < 0.0 || along > reach.length_m() {
-                break;
-            }
-            let p = point_along(&reach.points, along);
+        for (p, heading) in walk(flow, reach, crossing.along_m, way) {
             if led(p) {
                 any = true;
-            } else if wet(p) {
+            } else if wet(p, heading) {
                 break;
             } else {
                 dry_m += STEP_M;
             }
-            out += STEP_M;
         }
     }
     // the ends of the row of pipes: those that no other pipe goes on from
@@ -319,7 +360,10 @@ fn print_site(at: Pt, built: &Generated, water: &WaterBuilt, pipes: &[LaidPipe])
             number(sheets.at(p).map(|(surface, _)| surface)),
             pipe.map_or_else(
                 || "-".to_string(),
-                |pipe| format!("{:.2} to {:.2}", pipe.bottom, pipe.top)
+                |pipe| {
+                    let lift = pipe.lift_at(p);
+                    format!("{:.2} to {:.2}", pipe.bottom + lift, pipe.top + lift)
+                }
             ),
         );
     }
@@ -390,7 +434,15 @@ fn main() -> Result<()> {
     let pipes = laid_pipes(&built, pipe);
     let sheets = Sheets::of(&water.sheets);
     let measured: Vec<Measured<'_>> = under_lines(water)
-        .map(|(crossing, reach)| measure(crossing, reach, &pipes, &sheets, &built.heightmap))
+        .map(|(crossing, reach)| {
+            measure(
+                crossing,
+                (&water.network, reach),
+                &pipes,
+                &sheets,
+                &built.heightmap,
+            )
+        })
         .collect();
     print_counts(&measured);
     println!("PIPES {}", pipes.len());
