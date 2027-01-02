@@ -1593,13 +1593,30 @@ fn every_road_object_shows_its_own_data_on_the_roads_level() {
     assert_eq!(row(&selection, "Width"), Some(shown.as_str()));
 }
 
+/// The point of the source layer nearest to `at`: a bridge deck is laid a little off the line it was made from, so a
+/// click on the deck is a click near the way under it, not exactly on it.
+fn source_point_near(s: &Setup, at: (f64, f64)) -> WorldPoint {
+    let session = s.h.state().edit.session().expect("the source is read");
+    let nearest = session
+        .projected()
+        .iter()
+        .flat_map(|way| way.points.iter().map(|&(_, point)| point))
+        .min_by(|a, b| {
+            let da = (a.x - at.0).hypot(a.y - at.1);
+            let db = (b.x - at.0).hypot(b.y - at.1);
+            da.total_cmp(&db)
+        });
+    nearest.expect("a source line under the deck")
+}
+
 #[test]
 fn alt_click_on_a_deck_selects_its_span_whatever_the_ground_behind() {
     let mut s = setup_with_a_bridge();
     s.level(Key::Num4);
     let span = span(&s.h);
+    let under = source_point_near(&s, span.at);
     let on = |key| Pointed {
-        at: at(span.at.0, span.at.1),
+        at: under,
         z: Some(100.0),
         hit: Hit::Object(key),
         footing: crate::gui::viewport::Footing::Here,

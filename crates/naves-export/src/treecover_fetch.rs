@@ -121,11 +121,16 @@ pub struct TreeCoverRequest {
 /// `progress` gets short lines; it is only called from the calling thread. Returns the
 /// paths of the files (relative, `/`-separated), the EU's first.
 ///
+/// A default run (no source asked for) whose EU source fails goes on with the Hansen data, which covers the world,
+/// and says so in one `warning:` line with the way to the EU data; a file the EU wrote earlier stays and stays
+/// listed. An explicit source never takes the other one: it ends with its error.
+///
 /// # Errors
 ///
 /// [`FetchError`] if the project cannot be projected or saved, or a source fails: the window is too large or covers
-/// no tile, a request fails, an answer cannot be used, or a file cannot be written. The message names the source.
-/// Files already written stay, and `naves.toml` is not changed.
+/// no tile, a request fails, an answer cannot be used, or a file cannot be written. The message names the source;
+/// when both sources of a default run failed, it names both. Files already written stay, and `naves.toml` is not
+/// changed.
 pub fn fetch_treecover(
     project_dir: &Path,
     project: &Project,
@@ -176,6 +181,8 @@ fn fetch(
     };
     // the files to list, and whether each was kept as it was
     let mut found = Vec::new();
+    // the failure of the EU source in a default run, which the Hansen data stands in for
+    let mut eu_failed = None;
     for source in sources {
         let relative = source.entry().path;
         let path = project_dir.join(&relative);
@@ -190,16 +197,27 @@ fn fetch(
         if source == Source::Eu && !eu::touches(&wide) {
             progress("EU: the map is outside the area of the EU data, not asked");
         } else {
-            let written = fetch_source(source, &path, project, endpoints, &wide, shape, progress)
-                .map_err(|error| failed(source, &wide, error))?;
-            if written {
-                progress(&format!("wrote {}", relative.display()));
-                found.push((source, false));
-                continue;
+            match fetch_source(source, &path, project, endpoints, &wide, shape, progress) {
+                Ok(true) => {
+                    progress(&format!("wrote {}", relative.display()));
+                    found.push((source, false));
+                    continue;
+                }
+                Ok(false) => progress(&format!(
+                    "{name}: no measurement anywhere in the window, no file written"
+                )),
+                // a default run goes on with Hansen, which covers the world; an explicit source ends with its error
+                Err(error) if stands_in(request.source, source, &error) => {
+                    progress(&warning_line(&error));
+                    eu_failed = Some(error);
+                }
+                Err(error) => {
+                    if let Some(eu) = eu_failed {
+                        return Err(both_failed(&eu, &error));
+                    }
+                    return Err(failed(source, &wide, error));
+                }
             }
-            progress(&format!(
-                "{name}: no measurement anywhere in the window, no file written"
-            ));
         }
         let listed = project.sources.tree_cover.iter();
         if path.is_file() && listed.map(|f| &f.path).any(|p| *p == relative) {
@@ -258,14 +276,26 @@ fn write_measured(
     Ok(true)
 }
 
+/// Whether the other source stands in for the error of `source`: only for the EU, only in a default run (the Hansen
+/// data covers the world), and never for a file that cannot be written, which is not the source's fault.
+fn stands_in(requested: Option<Source>, source: Source, error: &FetchError) -> bool {
+    requested.is_none() && source == Source::Eu && reason(error).is_some()
+}
+
+/// The reason within `error`, without the name the message begins with; `None` for a file that cannot be written.
+fn reason(error: &FetchError) -> Option<String> {
+    match error {
+        FetchError::Io { .. } => None,
+        FetchError::Service { why, .. } => Some(why.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
 /// The error of a source that failed, with the way around it. A file that cannot be written is not the source's
 /// fault and is left as it is.
 fn failed(source: Source, window: &GeoWindow, error: FetchError) -> FetchError {
-    let why = match error {
-        FetchError::Io { .. } => return error,
-        // without the name, which the message begins with
-        FetchError::Service { why, .. } => why,
-        other => other.to_string(),
+    let Some(why) = reason(&error) else {
+        return error;
     };
     let other = match source {
         Source::Eu => Some(("hansen", "Hansen")),
@@ -275,6 +305,28 @@ fn failed(source: Source, window: &GeoWindow, error: FetchError) -> FetchError {
         format!("; `naves treecover fetch --source {option}` fetches the {name} data only")
     });
     FetchError::Other(format!("the {} source failed: {why}{hint}", source.name()))
+}
+
+/// The warning of a default run whose EU source failed: what failed, what the map takes instead, and how to get
+/// the EU data once its service answers again.
+fn warning_line(error: &FetchError) -> String {
+    let why = reason(error).unwrap_or_else(|| error.to_string());
+    format!(
+        "warning: the EU source failed: {why}; the map takes the Hansen data instead, and `naves treecover fetch \
+         --source eu` fetches the EU data when its service answers again"
+    )
+}
+
+/// The error of a default run whose EU source failed first and the Hansen one after it: it names both and their
+/// reasons, since neither source gave anything.
+fn both_failed(eu: &FetchError, hansen: &FetchError) -> FetchError {
+    let why = |error: &FetchError| reason(error).unwrap_or_else(|| error.to_string());
+    FetchError::Other(format!(
+        "the EU source failed: {}; the Hansen source failed: {}; try again later, or ask for one source alone with \
+         `naves treecover fetch --source eu` or `--source hansen`",
+        why(eu),
+        why(hansen)
+    ))
 }
 
 /// Adds the files to `sources.tree_cover`. A freshly written file replaces an entry of the same path where it

@@ -8,7 +8,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 A map without a `[weather]` section has the weather of its climate: Livonia's year on a temperate map, Sakhal's on a
 cold one and Nasdara's on a dry one. A `[weather]` section replaces those numbers with the year of the real place the
-map comes from: its monthly temperatures, how often it rains or snows, and where the wind comes from. The section is
+map comes from: its monthly temperatures, how often it rains or snows, and where the wind comes from. Every build
+says in one line whose temperatures a map without `[weather.real]` has — for a dry map *The map has the temperatures
+of Nasdara; `naves weather fetch` fetches the real ones of its place* — since "dry" covers a desert and a mild coast
+alike. The section is
 absent from a new project. `naves fetch` fetches the weather along with the other missing inputs, `naves weather
 fetch` fetches only the weather, and **Get missing data** in the editor does the same as `naves fetch`; a project whose
 table you edit by hand or take from another source needs no fetch. A map of a made-up place is better off without the
@@ -41,9 +44,19 @@ Open-Meteo.com (https://open-meteo.com/), CC BY 4.0` and `Generated using Copern
 
 ## The limits
 
-`weather.min_temp_c` (−20 °C by default) and `weather.max_temp_c` (38 °C) bound the **base** temperature of the map:
+`weather.min_temp_c` (−20 °C by default) and `weather.max_temp_c` (30 °C) bound the **base** temperature of the map:
 the value the table, the month and the height give, whatever the time of day. The script clamps the base temperature
-to them, and that value is what reaches the player, an item, a fireplace and a thermometer.
+to them, and that value is what reaches the player, an item, a fireplace and a thermometer. A project without a
+`[weather]` section has the temperatures of the game's own `WorldData` for its climate; a dry one is bounded all the
+same, by the two default limits, because Nasdara's summer days are far above them.
+
+The upper limit is where a resting player in light clothes starts to overheat: the game's scripts build the heat
+comfort of the air alone as `(T − 24) / 40`, and the first heat warning comes at 0.15, which is 30 °C. The months of
+the table are not cut at it: up to 5 °C under the limit a month keeps its value, and above that it comes down towards
+the limit (`knee + 5 · (1 − exp(−(T − knee) / 5))` with `knee = max_temp_c − 5`), so a July of 38.4 °C comes to
+29.7 °C and stays warmer than June. Where your two limits lie less than 10 °C apart, half of that distance counts
+instead of the 5 °C. The night of a month goes through the same function and stays below its day. A
+`max_temp_c` you set yourself counts the same way.
 
 The game then adds its own effects on top of that base: cloud cover, wind and fog change what a player and a
 thermometer read, so a reading can lie a few degrees beyond the limits of the map, especially at night under a clear
@@ -53,7 +66,7 @@ They exist because a real value can be a bad day of play. The game itself scales
 **70 °C** (`GameConstants.ENVIRO_LOW_TEMP_LIMIT`, `ENVIRO_HIGH_TEMP_LIMIT`), so a temperature outside that range
 changes nothing a player feels, and the game's own maps stay well inside it: Sakhal ships winter nights at −10 °C and
 Nasdara July days at 38.4 °C plus up to 8 °C in the sun. A valley of −35 °C in January, or a summit of 45 °C, is a
-number to let the limits cut instead of shipping it. Raising `max_temp_c` above 38 is a choice about play, not about
+number to let the limits cut instead of shipping it. Raising `max_temp_c` above 30 is a choice about play, not about
 the data.
 
 ## Height

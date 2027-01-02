@@ -14,7 +14,7 @@
 class Naves_berchtesgaden_WorldData : SakhalData
 {
 	const float NAVES_MIN_TEMP = -20.0000;
-	const float NAVES_MAX_TEMP = 38.0000;
+	const float NAVES_MAX_TEMP = 30.0000;
 	const float NAVES_REF_ELEVATION = 610.0000;
 	const float NAVES_HEIGHT_SCALE = 0.50000000;
 	const float NAVES_WIND_MAX = 20.0000;

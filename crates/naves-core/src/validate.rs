@@ -1302,7 +1302,7 @@ pub fn painted_bridge_violations(bridges: &[(i64, (f64, f64))]) -> Vec<Violation
                 Rule::BridgePainted,
                 at,
                 format!(
-                    "Bridge {way} is not built: its way is a driveway or parking aisle that joins no two roads, or a hiking trail, which is only painted on the ground. For a road with a bridge draw it in the editor, or take the tag service or sac_scale off the way in edits/ways.toml"
+                    "Bridge {way} is not built: its way is a driveway or parking aisle that joins no two roads, or a demanding mountain hiking trail (sac_scale), which is only painted on the ground. For a road with a bridge draw it in the editor, or take the tag service or sac_scale off the way in edits/ways.toml"
                 ),
             )
         })

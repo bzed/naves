@@ -222,8 +222,13 @@ What is built, from the `highway` tag:
 | `track` otherwise | dirt track, 5 m |
 | `track` with `tracktype` `grade4`, `grade5` or a very bad `smoothness` | dirt track that must only be walkable |
 | `service` with `service=driveway` or `parking_aisle` | only painted on the ground, 3 m (but see bridges below) |
-| `path`, `footway`, `cycleway`, `steps`, `sac_scale=hiking` | only painted on the ground, 1.6 m |
+| `path`, `footway`, `cycleway`, `steps` | only painted on the ground, 1.6 m |
+| `sac_scale=demanding_mountain_hiking` | only painted on the ground, 1 m |
 | `sac_scale=alpine_hiking` or harder, `trail_visibility=bad` | nothing |
+
+A `sac_scale` grade of `hiking` or `mountain_hiking` changes nothing: a path is the 1.6 m footpath it is, and a
+`track` or a road above it keeps what its other tags make it. In the Alps mappers put the grade of a marked trail on
+the forestry road that belongs to it, and that road is built.
 
 `access` and `motor_vehicle` tags do not matter: a forestry road in a national park is still physically a road.
 
@@ -231,7 +236,8 @@ What is built, from the `highway` tag:
 bridge in the middle of a road as a driveway. The driveways that lead to it (up to four on each side) become
 streets with it. A driveway bridge stays painted where it leads only to a yard, where it lies in
 a car park or another lot, and where the roads join its two ends by a short way themselves (300 m, or three times the way over the
-bridge). So does a track with a bridge tagged as a hiking trail. The build
+bridge). So does a track with a bridge that a demanding hiking grade (`sac_scale=demanding_mountain_hiking`) makes a
+trail. The build
 tells them as `bridge_painted`.
 
 The terrain is **held to a slope limit around every road**: a road on a valley side gets a bench, a road across a

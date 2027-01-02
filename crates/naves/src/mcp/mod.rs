@@ -2055,6 +2055,12 @@ fn build_json(out: &BuildOutput, progress: &[String]) -> serde_json::Value {
     if let (Some(edits), Some(object)) = (&out.edits, value.as_object_mut()) {
         object.insert("edits".to_string(), serde_json::Value::from(edits.clone()));
     }
+    if let (Some(weather), Some(object)) = (&out.weather, value.as_object_mut()) {
+        object.insert(
+            "weather".to_string(),
+            serde_json::Value::from(weather.clone()),
+        );
+    }
     if let (false, Some(object)) = (out.mods.is_empty(), value.as_object_mut()) {
         object.insert(
             "mods".to_string(),
@@ -2219,6 +2225,7 @@ mod tests {
             smoothing: None,
             lots: lots.map(str::to_string),
             edits: None,
+            weather: None,
         }
     }
 
