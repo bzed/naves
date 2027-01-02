@@ -101,6 +101,7 @@ fn driveway(id: &str, points: &[(f64, f64)]) -> Feature {
             width_m: 3.0,
             street: true,
             trackbed: false,
+            paving: None,
         },
         points: points.to_vec(),
         nodes: vec![1, 2],

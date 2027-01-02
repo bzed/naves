@@ -173,7 +173,7 @@ fn what_nothing_was_placed_for_is_painted_along_the_osm_line() {
 // ---- lots and the paths inside them ----
 
 use naves_core::features::{Feature, FeatureKind, Source};
-use naves_core::lot::{LotArea, LotKind, Placement};
+use naves_core::lot::{LotArea, LotKind, Paving, Placement};
 use naves_export::generate::{paint_lots, paint_paths_with};
 
 fn area(id: &str, kind: LotKind, outer: Vec<(f64, f64)>) -> LotArea {
@@ -195,6 +195,15 @@ fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(f64, f64)> {
     vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
 }
 
+/// A footpath with a `surface` of its own: paved, unpaved or untagged.
+fn path_on(id: i64, points: &[(f64, f64)], paving: Option<Paving>) -> Feature {
+    let mut feature = path(id, points, false);
+    if let FeatureKind::Path { paving: slot, .. } = &mut feature.kind {
+        *slot = paving;
+    }
+    feature
+}
+
 fn path(id: i64, points: &[(f64, f64)], street: bool) -> Feature {
     Feature {
         id: format!("osm/way/{id}/0"),
@@ -204,6 +213,7 @@ fn path(id: i64, points: &[(f64, f64)], street: bool) -> Feature {
             width_m: 3.0,
             street,
             trackbed: false,
+            paving: None,
         },
         points: points.to_vec(),
         nodes: (0..100).take(points.len()).map(|i| id * 100 + i).collect(),
@@ -296,6 +306,31 @@ fn a_parking_aisle_in_a_lot_is_not_painted_but_a_footway_through_it_is() {
     assert_eq!(surfaces.at(200.0, 150.0), SurfaceClass::Tarmac, "aisle");
     assert_eq!(surfaces.at(200.0, 250.0), SurfaceClass::Soil, "footway");
     assert_eq!(surfaces.at(200.0, 400.0), SurfaceClass::Soil, "driveway");
+}
+
+#[test]
+fn a_paved_footpath_is_paving_where_the_ground_is_a_settlement() {
+    // a village from (100, 100) to (300, 300) on grass
+    let mut surfaces = grass();
+    surfaces.fill_polygon(&square(100.0, 100.0, 300.0, 300.0), &[], SurfaceClass::Settlement);
+    let through = path_on(10, &[(120.0, 150.0), (280.0, 150.0)], Some(Paving::Paved));
+    let outside = path_on(11, &[(120.0, 450.0), (280.0, 450.0)], Some(Paving::Paved));
+    let gravel = path_on(12, &[(120.0, 250.0), (280.0, 250.0)], Some(Paving::Unpaved));
+    let untagged = path_on(13, &[(120.0, 350.0), (280.0, 350.0)], None);
+    let painting = paint_paths_with(
+        &mut surfaces,
+        &[through, outside, gravel, untagged],
+        &[],
+    );
+    // in the village a paved footpath is paving, elsewhere it stays brown earth, and so does a footpath that says it is
+    // gravel or says nothing
+    assert_eq!(surfaces.at(200.0, 150.0), SurfaceClass::Tarmac, "through the village");
+    assert_eq!(surfaces.at(200.0, 450.0), SurfaceClass::Soil, "outside");
+    assert_eq!(surfaces.at(200.0, 250.0), SurfaceClass::Soil, "gravel");
+    assert_eq!(surfaces.at(200.0, 350.0), SurfaceClass::Soil, "untagged");
+    // 160 m in the village and 160 m outside it, each cell counted by its width
+    assert_eq!(painting.paved_m, 160.0);
+    assert_eq!(painting.earth_m, 160.0);
 }
 
 #[test]

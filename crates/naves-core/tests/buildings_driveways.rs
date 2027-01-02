@@ -21,6 +21,7 @@ fn path(id: &str, street: bool, points: &[(f64, f64)]) -> Feature {
             width_m: 3.0,
             street,
             trackbed: false,
+            paving: None,
         },
         points: points.to_vec(),
         nodes: (1..=points.len())

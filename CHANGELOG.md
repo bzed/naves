@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A paved footpath through a village or a town is pavement, not brown earth**: a `path`, `footway`, `cycleway` or any
+  other painted line whose own `surface` tag says paved (`asphalt`, `paved`, `concrete`, paving stones, sett,
+  cobblestone and their variants) is painted with the settlement's tarmac where it runs over a settlement, and stays
+  brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
+  `build/report.json`; where a terrain tile has no material slot left for tarmac the cells are drawn as soil, which
+  `ground.merged` counts.
 - **A place where people walk is paved ground**: a `highway=pedestrian` tagged `area=yes` and a `place=square` whose
   own `surface` says paved are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
   roads inside them removed and access roads cut, with the same limits of size and slope. Their own `surface` tag still

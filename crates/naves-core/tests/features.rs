@@ -109,6 +109,7 @@ fn path(width_m: f64) -> Option<FeatureKind> {
         width_m,
         street: false,
         trackbed: false,
+        paving: None,
     })
 }
 
@@ -122,6 +123,7 @@ fn street(width_m: f64) -> Option<FeatureKind> {
         width_m,
         street: true,
         trackbed: false,
+        paving: None,
     })
 }
 
@@ -1684,6 +1686,7 @@ fn an_abandoned_line_is_a_trackbed_and_a_path() {
             width_m,
             street: false,
             trackbed: true,
+            paving: None,
         } if near(width_m, 3.0)
     ));
 }

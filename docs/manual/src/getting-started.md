@@ -222,7 +222,7 @@ What is built, from the `highway` tag:
 | `track` otherwise | dirt track, 5 m |
 | `track` with `tracktype` `grade4`, `grade5` or a very bad `smoothness` | dirt track that must only be walkable |
 | `service` with `service=driveway` or `parking_aisle` | only painted on the ground, 3 m (but see bridges below) |
-| `path`, `footway`, `cycleway`, `steps` | only painted on the ground, 1.6 m |
+| `path`, `footway`, `cycleway`, `steps` | only painted on the ground, 1.6 m (paving where it runs over a settlement and its `surface` says paved, see [Ground](ground.md)) |
 | `sac_scale=demanding_mountain_hiking` | only painted on the ground, 1 m |
 | `sac_scale=alpine_hiking` or harder, `trail_visibility=bad` | nothing |
 

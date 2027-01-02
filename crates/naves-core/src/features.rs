@@ -165,6 +165,11 @@ pub enum FeatureKind {
         /// so that it is dropped with the stage off.
         #[serde(default)]
         trackbed: bool,
+        /// Whether the way's own `surface` tag names a paved or an unpaved surface; `None` when it has none or an
+        /// unknown one, like [`FeatureKind::Road::paving`]. A paved footpath through a village or a town is painted as
+        /// paving there, not as brown earth (see [`crate::surface::SurfaceClass::Tarmac`]).
+        #[serde(default)]
+        paving: Option<Paving>,
     },
     /// A line of rails (`railway=rail|light_rail|narrow_gauge|abandoned|disused|razed`). Made only by
     /// [`rail_features`], which the build calls only with the rail stage on.
@@ -309,6 +314,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
                 width_m: FOOTPATH_M,
                 street: false,
                 trackbed: false,
+                paving: get("surface").and_then(paving),
             });
         }
         Some("demanding_mountain_hiking") => {
@@ -316,6 +322,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
                 width_m: MOUNTAIN_TRAIL_M,
                 street: false,
                 trackbed: false,
+                paving: get("surface").and_then(paving),
             });
         }
         _ => {}
@@ -355,6 +362,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
                 width_m: DRIVEWAY_M,
                 street: true,
                 trackbed: false,
+                paving: get("surface").and_then(paving),
             }),
             _ => road(Family::City, true),
         },
@@ -364,6 +372,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
                 width_m: FOOTPATH_M,
                 street: false,
                 trackbed: false,
+                paving: get("surface").and_then(paving),
             })
         }
         _ => None,
@@ -631,6 +640,7 @@ pub fn rail_features(rails: &[OsmWay], frame: &MapGeo, map_size_m: f64) -> Vec<F
                 width_m: TRACKBED_PATH_M,
                 street: false,
                 trackbed: true,
+                paving: None,
             },
             ..line.clone()
         });
