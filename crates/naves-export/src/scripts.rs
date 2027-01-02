@@ -272,10 +272,14 @@ fn header(project: &Project) -> String {
 }
 
 /// The body of the world data class: only the player restricted areas without a `[weather]` section, the
-/// temperature limits with one, and the weather engine with a fetched table.
+/// temperature limits with one, and the weather engine with a fetched table. A dry map has the default limits also
+/// without the section: Nasdara's summer days are far hotter than a player bears.
 fn class_body(project: &Project) -> String {
-    let Some(weather) = &project.weather else {
-        return NO_WEATHER_BODY.to_string();
+    let default_limits = WeatherSettings::default();
+    let weather = match &project.weather {
+        Some(weather) => weather,
+        None if project.climate == Climate::Dry => &default_limits,
+        None => return NO_WEATHER_BODY.to_string(),
     };
     let mut body = limits_block(project, weather);
     body.push_str(NO_WEATHER_BODY);

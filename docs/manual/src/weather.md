@@ -46,9 +46,9 @@ Open-Meteo.com (https://open-meteo.com/), CC BY 4.0` and `Generated using Copern
 
 `weather.min_temp_c` (−20 °C by default) and `weather.max_temp_c` (30 °C) bound the **base** temperature of the map:
 the value the table, the month and the height give, whatever the time of day. The script clamps the base temperature
-to them, and that value is what reaches the player, an item, a fireplace and a thermometer. Only a `[weather]` section
-bounds it: a project without one has the temperatures of the game's own `WorldData` for its climate, above the limit
-as well.
+to them, and that value is what reaches the player, an item, a fireplace and a thermometer. A project without a
+`[weather]` section has the temperatures of the game's own `WorldData` for its climate; a dry one is bounded all the
+same, by the two default limits, because Nasdara's summer days are far above them.
 
 The upper limit is where a resting player in light clothes starts to overheat: the game's scripts build the heat
 comfort of the air alone as `(T − 24) / 40`, and the first heat warning comes at 0.15, which is 30 °C. The months of

@@ -117,18 +117,29 @@ fn the_script_gives_this_world_its_climates_world_data() {
 
 #[test]
 fn script_without_weather_unchanged() {
-    // The golden copies are today's script, before the weather table was applied: a project without a [weather]
-    // section keeps exactly the script it had.
+    // A project without a [weather] section keeps the script it had before the weather table came.
     for (climate, expected) in [
         (Climate::Temperate, include_str!("data/scripts/temperate.c")),
         (Climate::Cold, include_str!("data/scripts/cold.c")),
-        (Climate::Dry, include_str!("data/scripts/dry.c")),
     ] {
         let mut p = project();
         p.climate = climate;
         assert!(p.weather.is_none());
         assert_eq!(mission_script(&p), expected, "{}", climate.id());
     }
+}
+
+/// Nasdara's July has 38.4 °C by day, far above what a player bears: a dry map has the default limits also without a
+/// `[weather]` section, as if the section were there and empty (#149).
+#[test]
+fn a_dry_map_without_weather_has_the_default_limits() {
+    let mut p = project();
+    p.climate = Climate::Dry;
+    assert!(p.weather.is_none());
+    let text = mission_script(&p);
+    assert!(text.contains("NAVES_MAX_TEMP = 30.0000"), "{text}");
+    p.weather = Some(WeatherSettings::default());
+    assert_eq!(text, mission_script(&p));
 }
 
 #[test]

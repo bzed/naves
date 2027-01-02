@@ -44,10 +44,11 @@ All notable changes to this project are documented here. The format follows
   which is 30 °C. The hot months of a fetched table are not clamped onto the limit: up to 5 °C under it a month
   keeps its value, above that it comes down towards the limit, so a July of 38.4 °C becomes 29.7 °C and stays warmer
   than June. The night goes through the same rule and stays below its day, and a `max_temp_c` of your own counts the
-  same way.
+  same way. A dry map has the limit also without a `[weather]` section, where Nasdara's July days had 38.4 °C; those
+  days are cut off at 30 °C.
 - **A build says whose temperatures a map without `[weather.real]` has**, with the command that fetches the real
   ones of its place: "The map has the temperatures of Nasdara; `naves weather fetch` fetches the real ones of its
-  place". A dry map without a table had Nasdara's 38.4 °C by day in July, and nothing said so (#149).
+  place". Until now nothing said so (#149).
 
 ### Added
 
