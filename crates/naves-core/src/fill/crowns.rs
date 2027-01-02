@@ -26,7 +26,7 @@ use rayon::prelude::*;
 use super::{
     Bounds, FillArea, FillContext, FillPoint, FillPreset, Prepared, TILE_M, Tile, accepts,
     cell_index, hash_of, in_bounds, in_rings, line_and_point_objects, make_object, poisson,
-    rng_for, scale_of, tile_origin, touches_tile, within,
+    rng_for, scale_of, tile_origin, touches_tile,
 };
 use crate::objects::GeneratedObject;
 
@@ -47,7 +47,7 @@ pub struct StandSpacing {
     /// The closeness k of the stand, before the density and the area's factor are applied.
     pub closeness: f64,
     /// The closeness and the share of the place come from measured tree cover: the steep slope, which the data
-    /// already knows, does not halve the share.
+    /// already knows, takes nothing from the share.
     pub measured: bool,
     /// A factor on the crown radius of a tree at this place: what the caller changes of its scale after the fill,
     /// so that the spacing and the cover are those of the tree that will stand there. 1 for no change.
@@ -269,7 +269,7 @@ impl TreeGrid {
 /// A candidate of the tile that can still take a tree.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four independent facts of a place: slope, life, usable for the cover, under a crown"
+    reason = "four independent facts of a place: planted, life, usable for the cover, under a crown"
 )]
 struct Spot {
     n: usize,
@@ -289,8 +289,8 @@ struct Spot {
     keep: Option<f64>,
     /// The scale of a tree here, from a hash of the place; computed when a model is first drawn for it.
     scale: Option<f64>,
-    /// The slope halves the probability.
-    steep: bool,
+    /// The part of the probability that the slope leaves.
+    slope_share: f64,
     alive: bool,
     /// Not killed by a share of 0 or a `choose` of `None`: counts for the cover of the stand.
     usable: bool,
@@ -487,7 +487,8 @@ fn spots_of(
             continue;
         }
         let slope = f64::from(ctx.heightmap.sample(at.0, at.1).slope_deg());
-        if !within(slope, preset.max_slope_deg) || (ctx.blocked)(at, preset.form) {
+        let slope_share = preset.slope_share(slope);
+        if slope_share <= 0.0 || (ctx.blocked)(at, preset.form) {
             continue;
         }
         spots.push(Spot {
@@ -501,7 +502,7 @@ fn spots_of(
             stand: stand.key,
             keep: None,
             scale: None,
-            steep: !stand.measured && slope >= preset.half_density_from_deg,
+            slope_share: if stand.measured { 1.0 } else { slope_share },
             alive: true,
             usable: true,
             covered: false,
@@ -683,7 +684,7 @@ impl Work<'_, '_, '_> {
                 self.retire(i);
                 return Try::Dead;
             }
-            spot.keep = Some(if spot.steep { share * 0.5 } else { share });
+            spot.keep = Some(share * spot.slope_share);
         }
         let Some(model) = (ctx.choose)(preset, at, u) else {
             self.retire(i);

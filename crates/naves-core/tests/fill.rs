@@ -92,6 +92,7 @@ fn preset(spacing: f64, density: f64) -> FillPreset {
         density_per_ha: density,
         max_slope_deg: 45.0,
         half_density_from_deg: 35.0,
+        at_max_slope: None,
         scale: (0.9, 1.1),
         tilt_deg: 0.0,
         crowns: false,
@@ -342,6 +343,33 @@ fn slope_rules_drop_and_halve() {
         "{steep_ok} vs {flat_n}"
     );
     assert!(too_steep < 1.0);
+}
+
+/// The preset `p` with the whole density to 40 degrees, falling to a quarter at 60.
+fn to_60_degrees(p: FillPreset) -> FillPreset {
+    FillPreset {
+        max_slope_deg: 60.0,
+        half_density_from_deg: 40.0,
+        at_max_slope: Some(0.25),
+        ..p
+    }
+}
+
+#[test]
+fn the_density_falls_evenly_to_its_least_on_the_steepest_slope() {
+    let map = 1024.0;
+    let area = [square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add)];
+    let count_at = |slope: f64| {
+        let mut s = Setup::new(map, to_60_degrees(preset(5.0, 150.0)));
+        s.hm = ramp_map(map, slope);
+        s.areas(map, &area).len() as f64
+    };
+    let flat = count_at(0.0);
+    for (slope, share) in [(39.0, 1.0), (45.0, 0.8125), (50.0, 0.625), (59.9, 0.25)] {
+        let found = count_at(slope) / flat;
+        assert!((found - share).abs() < 0.04, "{found} at {slope} degrees");
+    }
+    assert!(count_at(60.5) < 1.0);
 }
 
 #[test]
@@ -1334,6 +1362,21 @@ fn steep_ground_halves_the_trees_that_stay() {
     // above max_slope_deg nothing grows
     c.slope_deg = 50.0;
     assert_eq!(c.run(&by_weight, &|_, _| 1.0, &[], None).len(), 0);
+}
+
+#[test]
+fn the_crowned_trees_fall_evenly_to_their_least_too() {
+    let mut c = Crowned::new(512.0, to_60_degrees(crowned_preset(3.0, &[4])), 0.7);
+    let mut count_at = |slope: f64| {
+        c.slope_deg = slope;
+        c.run(&by_weight, &|_, _| 1.0, &[], None).len() as f64
+    };
+    let flat = count_at(0.0);
+    for (slope, share) in [(39.0, 1.0), (50.0, 0.625), (59.9, 0.25)] {
+        let found = count_at(slope) / flat;
+        assert!((found - share).abs() < 0.08, "{found} at {slope} degrees");
+    }
+    assert!(count_at(60.5) < 1.0);
 }
 
 #[test]

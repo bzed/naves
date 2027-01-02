@@ -13,15 +13,30 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The tree line of a mountain map without tree cover data comes from the drawn forest**: the highest wood of
+  OpenStreetMap and the land cover, instead of a fixed height (2000 m real on a temperate map). The dwarf-pine belt then
+  lies above the wood that is really there. `report.json` names the line and its source (`tree_line_m`,
+  `tree_line_from`), and a mountain map without a tree cover file gets a warning that `naves treecover fetch` gets the
+  measured density. Your own `[[vegetation.band]]` stay as they are.
+- **Mountain pine grows where the map draws it** (alpine profile): drawn scrub from 500 m real below the tree line up is a
+  closed thicket of mountain pine instead of ordinary scrub, and where a map draws such scrub there is no other belt above
+  the trees. Without it the assumed belt keeps to grass. Thickets fill the gaps between the last trees, crests stay free,
+  and single low pines stand in the hollows above the belt. No tree stands on rock or scree of OpenStreetMap from 300 m
+  below the tree line up.
+- **Forests grow on slopes of up to 60 degrees** instead of 45: at full density to 40 degrees, falling to a quarter at 60,
+  or as dense as a tree cover file measures them. No big trees stand above 45 degrees. A `[[fill]]` of your own keeps its
+  limits.
+- **Cliffs are rock**: forest floor, grass, meadow and scrub turn to rock above a slope of 40 to 50 degrees (the limit
+  wanders from place to place). The trees of a steep forest stand on that rock. `report.json` counts the cells
+  (`cliff_cells`).
 - **A paved footpath through a village or a town is pavement, not brown earth**: a `path`, `footway`, `cycleway` or any
   other painted line whose own `surface` tag says paved (`asphalt`, `paved`, `concrete`, paving stones, sett,
-  cobblestone and their variants) is painted with the settlement's tarmac where it runs over a settlement, and stays
-  brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
+  cobblestone and their variants) is painted with the settlement's tarmac where it runs over a settlement or over
+  ground that is tarmac already, and stays brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
   `build/report.json`; where a terrain tile has no material slot left for tarmac the cells are drawn as soil, which
   `ground.merged` counts.
 - **A place where people walk is paved ground**: a `highway=pedestrian` tagged `area=yes` or drawn as a
-  multipolygon, and a `place=square` whose
-  own `surface` says paved are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
+  multipolygon, and a `place=square` whose own `surface` says paved, are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
   roads inside them removed and access roads cut, with the same limits of size and slope. Their own `surface` tag still
   decides (a place tagged `surface=grass` stays grass), and a square of gravel or grass is no lot at all. Nothing of a
   car park is put on them: no parking bays, no parking tag. `roads.lots` in `build/report.json` counts them as

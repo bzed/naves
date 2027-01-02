@@ -506,7 +506,7 @@ tagged `area=yes` or drawn as a multipolygon, and a `place=square` whose own `su
 tarmac, see above: tarmac only where the lot's own tag says paved or where it is a paved place like a square, because a
 tarmac layer of its own does not show in the game), the roads inside it are removed, and an access road is kept and
 ends just inside it. A pedestrian area is paved ground by itself: it gets the tarmac even without a `surface` tag, unless
-its own tag says something else (`surface=grass` stays grass). A square needs a `surface` tag that says paved; without
+its own tag says something else (`surface=grass` stays grass). A square that is no pedestrian area too needs a `surface` tag that says paved; without
 one, or with gravel or grass, it is no lot at all and stays the ground OpenStreetMap draws. Such a place is flattened like a car park, holds footpaths on its surface and has no parking on it. The lot step
 runs before every other step of the clean-up:
 - The streets inside a lot are not built, whatever their tags: aisles, driveways and yard roads become neither road

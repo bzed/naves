@@ -1828,6 +1828,7 @@ fn a_preset_from_the_project_replaces_the_default() {
         density_per_ha: 40.0,
         max_slope_deg: 45.0,
         half_density_from_deg: 35.0,
+        at_max_slope: None,
         scale: (1.0, 1.0),
         tilt_deg: 0.0,
         crowns: false,

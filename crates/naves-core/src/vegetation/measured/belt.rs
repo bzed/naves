@@ -4,8 +4,6 @@
 //! The measured cover of the dwarf-pine belt (measured density design 5.5): the cover over all ground, and, where only
 //! data without low growth exists, the tree line of the highest trees with an assumed belt above it.
 
-use std::collections::BTreeMap;
-
 use rayon::prelude::*;
 
 use super::{MeasuredCover, NOT_FOREST, SMOOTH_REAL_M, Sums, add_row, disc, ratio, smooth};
@@ -13,10 +11,9 @@ use crate::heightmap::Heightmap;
 use crate::project::Project;
 use crate::surface::{GeoLattice, SurfaceError};
 use crate::treecover::TreeCover;
-use crate::vegetation::bands::{
-    horizontal, project_bands, real_height_m, tree_line_m, value_noise,
-};
+use crate::vegetation::bands::{horizontal, value_noise};
 use crate::vegetation::forest::Forest;
+use crate::vegetation::tree_line::highest_wood_m;
 
 /// The assumed cover of the belt at the highest trees (measured density design 5.5).
 pub const BELT_AT_LIMIT: f64 = 0.30;
@@ -33,20 +30,8 @@ const BELT_LATTICE: u32 = 37;
 const NEAR_REAL_M: f64 = 5000.0;
 /// The side of a cell of the grid on which the reach of the measurements is found (real metres).
 const COARSE_REAL_M: f64 = 100.0;
-/// The height of a step of the search for the highest trees (real metres).
-const STEP_REAL_M: f64 = 50.0;
-/// A step counts with at least this much ground (real square metres: 5 ha).
-const STEP_MIN_M2: f64 = 50_000.0;
 /// The cover that makes a cell one with trees (percent).
 const TREES_FROM: u8 = 30;
-/// A step has trees with them on at least this share of its ground.
-const TREE_GROUND: f64 = 0.10;
-/// The highest trees lie at most this far below the tree line of the profile (real metres).
-const LIMIT_UNDER_PROFILE_M: f64 = 400.0;
-
-/// The ground of a height step: the cells that data without low growth measures, and those of them with trees.
-type Steps = BTreeMap<i64, (u64, u64)>;
-
 /// The highest trees of a map without EU data (measured density design 3, 5.5), in real metres: of the steps of 50 m
 /// of real height that hold at least 5 ha real, the top of the highest with trees (a cover of 30 % or more) on at
 /// least 10 % of its ground. The ground is the cells that a file without low growth measures and no file with low
@@ -65,8 +50,23 @@ pub fn tree_limit_m(
     hm: &Heightmap,
     forest: &Forest,
 ) -> Result<Option<f64>, SurfaceError> {
-    let (top, low) = search(project, cover, hm, forest, Ground::WithoutLowGrowth)?;
-    Ok(top.filter(|_| low < 0.5))
+    let (side, lattice) = lattice_of(project, forest)?;
+    let low = |col, row| {
+        lattice
+            .at(col, row)
+            .is_some_and(|(lat, lon)| cover.low_growth_at(lat, lon).is_some())
+    };
+    let line = highest_wood_m(project, hm, (side, forest.cell_m()), |col, row| {
+        let (lat, lon) = lattice.at(col, row).filter(|_| !low(col, row))?;
+        cover.tall_only_at(lat, lon).map(|tall| tall >= TREES_FROM)
+    });
+    let Some(line) = line else { return Ok(None) };
+    let low_cells: u64 = (0..side)
+        .into_par_iter()
+        .map(|row| (0..side).map(|col| u64::from(low(col, row))).sum::<u64>())
+        .sum();
+    let cells = u64::from(side) * u64::from(side);
+    Ok((ratio(low_cells, cells) < 0.5).then_some(line))
 }
 
 /// The highest trees of the data, for the size of the trees (measured density design 10): like [`tree_limit_m`], but
@@ -84,108 +84,25 @@ pub fn highest_trees_m(
     hm: &Heightmap,
     forest: &Forest,
 ) -> Result<Option<f64>, SurfaceError> {
-    Ok(search(project, cover, hm, forest, Ground::All)?.0)
+    let (side, lattice) = lattice_of(project, forest)?;
+    Ok(highest_wood_m(
+        project,
+        hm,
+        (side, forest.cell_m()),
+        |col, row| {
+            let (lat, lon) = lattice.at(col, row)?;
+            cover
+                .tall_only_at(lat, lon)
+                .or_else(|| cover.low_growth_at(lat, lon))
+                .map(|tall| tall >= TREES_FROM)
+        },
+    ))
 }
 
-/// Which cells the search for the highest trees looks at.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ground {
-    /// Only those that no file with low growth measures.
-    WithoutLowGrowth,
-    /// All measured ones.
-    All,
-}
-
-/// The highest trees on `ground`, and the share of the map's cells that the files with low growth measure (only
-/// counted for [`Ground::WithoutLowGrowth`], else 0).
-fn search(
-    project: &Project,
-    cover: &TreeCover,
-    hm: &Heightmap,
-    forest: &Forest,
-    ground: Ground,
-) -> Result<(Option<f64>, f64), SurfaceError> {
-    let Some(profile_line) = tree_line_m(&project_bands(project)) else {
-        return Ok((None, 0.0));
-    };
-    if !project.vegetation.bands.is_empty() {
-        return Ok((None, 0.0));
-    }
-    let (size, cell_m) = (forest.size(), forest.cell_m());
-    let cells_a_side = u32::try_from(size).unwrap_or(u32::MAX);
-    let lattice = GeoLattice::new(project, cells_a_side, cell_m)?;
-    let rows: Vec<(Steps, u64)> = (0..cells_a_side)
-        .into_par_iter()
-        .map(|row| {
-            let (mut steps, mut low) = (Steps::new(), 0_u64);
-            for col in 0..cells_a_side {
-                let Some((lat, lon)) = lattice.at(col, row) else {
-                    continue;
-                };
-                if ground == Ground::WithoutLowGrowth && cover.low_growth_at(lat, lon).is_some() {
-                    low += 1;
-                    continue;
-                }
-                let at = (
-                    (f64::from(col) + 0.5) * cell_m,
-                    (f64::from(row) + 0.5) * cell_m,
-                );
-                let value = cover.tall_only_at(lat, lon);
-                let value = match ground {
-                    Ground::WithoutLowGrowth => value,
-                    Ground::All => value.or_else(|| cover.low_growth_at(lat, lon)),
-                };
-                let Some(tall) = value else {
-                    continue;
-                };
-                let height = real_height_m(hm, project.scale.height, at);
-                if !height.is_finite() {
-                    continue;
-                }
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "clamped to a range far beyond any height"
-                )]
-                let step = (height / STEP_REAL_M).floor().clamp(-1.0e6, 1.0e6) as i64;
-                let (ground, trees) = steps.entry(step).or_default();
-                *ground += 1;
-                if tall >= TREES_FROM {
-                    *trees += 1;
-                }
-            }
-            (steps, low)
-        })
-        .collect();
-    let (mut steps, mut low) = (Steps::new(), 0_u64);
-    for (row, l) in rows {
-        low += l;
-        for (step, (ground, trees)) in row {
-            let total = steps.entry(step).or_default();
-            total.0 += ground;
-            total.1 += trees;
-        }
-    }
-    let cells = u64::from(cells_a_side) * u64::from(cells_a_side);
-    let real_cell = cell_m / horizontal(&project.scale);
-    #[expect(clippy::cast_precision_loss, reason = "cell counts are far below 2^53")]
-    let large: Vec<(i64, u64, u64)> = steps
-        .into_iter()
-        .filter(|&(_, (ground, _))| ground as f64 * real_cell * real_cell >= STEP_MIN_M2)
-        .map(|(step, (ground, trees))| (step, ground, trees))
-        .collect();
-    let found = large
-        .iter()
-        .rposition(|&(_, ground, trees)| ratio(trees, ground) >= TREE_GROUND);
-    let top = found
-        .filter(|&i| large.len() - i > 2)
-        .and_then(|i| large.get(i))
-        .map(|&(step, _, _)| {
-            #[expect(clippy::cast_precision_loss, reason = "at most a million steps")]
-            let top = (step + 1) as f64 * STEP_REAL_M;
-            top
-        })
-        .filter(|&top| top >= profile_line - LIMIT_UNDER_PROFILE_M);
-    Ok((top, ratio(low, cells)))
+/// The cells of a side of the forest grid, and where on the earth each cell lies.
+fn lattice_of(project: &Project, forest: &Forest) -> Result<(u32, GeoLattice), SurfaceError> {
+    let side = u32::try_from(forest.size()).unwrap_or(u32::MAX);
+    Ok((side, GeoLattice::new(project, side, forest.cell_m())?))
 }
 
 /// What the dwarf-pine belt knows of the data (design 5.5).
@@ -203,7 +120,7 @@ pub(super) struct Belt {
 }
 
 /// The index of the cell of side `cell_m` that holds `v`, of `side` cells; outside them the nearest.
-pub(super) fn cell_of(v: f64, cell_m: f64, side: usize) -> usize {
+pub(in crate::vegetation) fn cell_of(v: f64, cell_m: f64, side: usize) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -244,6 +161,27 @@ fn within(raw: &[&[u8]], radius: f64) -> Vec<bool> {
         })
         .collect();
     rows.concat()
+}
+
+/// The cover of the belt assumed above the tree line `line_m` at a place of this effective height: 30 % at the line and
+/// nothing [`ASSUMED_BELT_REAL_M`] higher, times 0.5 to 1.5 by a seeded noise; 0 for a height that is no number.
+pub(in crate::vegetation) fn assumed_cover(
+    project: &Project,
+    at: (f64, f64),
+    effective_m: f64,
+    line_m: f64,
+) -> f64 {
+    let fade = (BELT_AT_LIMIT * (1.0 - (effective_m - line_m) / ASSUMED_BELT_REAL_M))
+        .clamp(0.0, BELT_AT_LIMIT);
+    let noise = value_noise(
+        project.vegetation.seed,
+        BELT_LATTICE,
+        at,
+        BELT_WAVE_REAL_M * horizontal(&project.scale),
+    );
+    // stretched like the density noise, so that the whole range is used
+    let noise = ((noise - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
+    (fade * (0.5 + noise)).max(0.0)
 }
 
 impl MeasuredCover {
@@ -358,19 +296,34 @@ impl MeasuredCover {
         if belt.near.get(coarse).copied().unwrap_or(false) {
             return Some(mean);
         }
-        let limit = belt.limit_m?;
-        let fade = (BELT_AT_LIMIT * (1.0 - (effective_m - limit) / ASSUMED_BELT_REAL_M))
-            .clamp(0.0, BELT_AT_LIMIT);
-        let noise = value_noise(
-            project.vegetation.seed,
-            BELT_LATTICE,
-            at,
-            BELT_WAVE_REAL_M * horizontal(&project.scale),
-        );
-        // stretched like the density noise, so that the whole range is used
-        let noise = ((noise - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
         // (a height that is no number leaves the data)
-        Some(mean.max(fade * (0.5 + noise)))
+        Some(mean.max(assumed_cover(project, at, effective_m, belt.limit_m?)))
+    }
+
+    /// Whether the belt at `at` is measured: within 5000 m real of a measurement of a file with low growth.
+    pub(in crate::vegetation) fn belt_is_measured(&self, at: (f64, f64)) -> bool {
+        self.belt.as_ref().is_some_and(|belt| {
+            let coarse = cell_of(at.1, belt.near_m, belt.near_side) * belt.near_side
+                + cell_of(at.0, belt.near_m, belt.near_side);
+            belt.near.get(coarse).copied().unwrap_or(false)
+        })
+    }
+
+    /// Whether [`MeasuredCover::belt_is_measured`] says yes at some place of the box from `low` to `high`.
+    pub(in crate::vegetation) fn belt_is_measured_in(
+        &self,
+        low: (f64, f64),
+        high: (f64, f64),
+    ) -> bool {
+        self.belt.as_ref().is_some_and(|belt| {
+            let near = |v: f64| cell_of(v, belt.near_m, belt.near_side);
+            (near(low.1)..=near(high.1)).any(|row| {
+                let first = row * belt.near_side;
+                belt.near
+                    .get(first + near(low.0)..=first + near(high.0))
+                    .is_some_and(|cells| cells.contains(&true))
+            })
+        })
     }
 
     /// The most that [`MeasuredCover::belt_cover`] gives in the box from `low` to `high`, whatever the heights there;

@@ -834,6 +834,7 @@ fn the_report_has_vegetation_measures() {
         "followers_dropped",
         "line_gap_cells",
         "earthwork_cells",
+        "cliff_cells",
     ] {
         assert!(v.get(key).is_some(), "{key}");
     }
@@ -1676,6 +1677,94 @@ fn a_tree_sinks_by_the_slope_times_0_3_m() {
     // the ground rises by 0.2 m per metre: a tree is in it by about 6 cm
     let mean = total / f64::from(u32::try_from(g.vegetation.len()).unwrap());
     assert!((mean - 0.06).abs() < 0.01, "mean sink {mean}");
+}
+
+/// A map whose ground rises by almost 60 degrees to the east, with forest and a meadow that the user painted.
+fn steep_build() -> Generated {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 1.7,
+        density: 1.0,
+        ..Opts::default()
+    });
+    let mut edits = GroundEdits::default();
+    edits
+        .add_area(ground_square(
+            &p,
+            (300.0, 600.0),
+            40.0,
+            SurfaceClass::Meadow,
+        ))
+        .unwrap();
+    edits.save(&proj).unwrap();
+    generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
+}
+
+/// The slope of the ground at `at` in metres per metre.
+fn rise_at(g: &Generated, at: (f64, f64)) -> f64 {
+    let sample = g.heightmap.sample(at.0, at.1);
+    f64::from(sample.dz_dx.hypot(sample.dz_dy))
+}
+
+#[test]
+fn the_foot_of_a_tree_is_hidden_on_a_slope_of_almost_60_degrees() {
+    let g = steep_build();
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let mut steep = 0;
+    for (o, height) in g.vegetation.iter().zip(&g.vegetation_heights) {
+        if tags.get(&o.model).is_none_or(|t| t.kind != Kind::Tree) || rise_at(&g, (o.x, o.y)) < 1.6
+        {
+            continue;
+        }
+        steep += 1;
+        // the lowest ground around a trunk of 0.3 m radius (no tree of size 3 stands here)
+        let lowest = (0..16)
+            .map(|i| f64::from(i) * std::f64::consts::TAU / 16.0)
+            .map(|a| {
+                g.heightmap
+                    .sample_game(o.x + 0.3 * a.cos(), o.y + 0.3 * a.sin())
+            })
+            .fold(f64::INFINITY, f64::min);
+        // (the ground is not quite a plane: a few centimetres)
+        assert!(
+            f64::from(*height) < lowest + 0.05,
+            "{o:?}: {height} over {lowest}"
+        );
+    }
+    assert!(steep > 300, "{steep} trees on the steep ground");
+}
+
+#[test]
+fn a_cliff_is_rock_under_its_trees() {
+    let g = steep_build();
+    assert!(g.vegetation_report.as_ref().unwrap().cliff_cells > 100_000);
+    // what the user painted stays
+    assert_eq!(g.surfaces.at(300.0, 600.0), SurfaceClass::Meadow);
+    let on_rock = g
+        .vegetation
+        .iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("forest:"))
+        })
+        .filter(|o| g.surfaces.at(o.x, o.y) == SurfaceClass::Rock)
+        .count();
+    assert!(on_rock > 300, "{on_rock} trees on the rock");
+    // no floor of the forest on more than 50 degrees over 12 m
+    let cell = g.surfaces.cell_m;
+    let height = |x: f64, y: f64| f64::from(g.heightmap.sample(x, y).height);
+    for (row, col) in (0..g.surfaces.size).flat_map(|r| (0..g.surfaces.size).map(move |c| (r, c))) {
+        let (x, y) = ((f64::from(col) + 0.5) * cell, (f64::from(row) + 0.5) * cell);
+        let east = (height(x + 6.0, y) - height(x - 6.0, y)) / 12.0;
+        let north = (height(x, y + 6.0) - height(x, y - 6.0)) / 12.0;
+        let class = g.surfaces.at(x, y);
+        assert!(
+            !matches!(
+                class,
+                SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous
+            ) || east.hypot(north).atan().to_degrees() <= 50.0,
+            "forest floor on a cliff at {x} {y}"
+        );
+    }
 }
 
 #[test]
@@ -2887,6 +2976,129 @@ fn the_report_says_where_the_trees_get_small() {
     assert_eq!(v.get("tree_limit_m"), Some(&serde_json::Value::Null));
     let size_line = v["size_line_m"].as_f64().unwrap();
     assert!((1850.0..2000.0).contains(&size_line), "{v}");
+}
+
+#[test]
+fn the_report_says_where_the_tree_line_comes_from() {
+    // about 1680 m at the west edge to 2280 m at the east, and forest in the west up to about 1860 m
+    let (_dir, env, proj, mut p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1300.0,
+        ..Opts::default()
+    });
+    let line = |p: &Project| {
+        let report = generate_with(&proj, p, &env.tools(), on(), &quiet)
+            .unwrap()
+            .vegetation_report
+            .unwrap();
+        let v = serde_json::to_value(report).unwrap();
+        (
+            v["tree_line_m"].as_f64(),
+            v["tree_line_from"].as_str().map(str::to_owned),
+        )
+    };
+    let from = |line: f64, source: &str| (Some(line), Some(source.to_owned()));
+    // forest to the top of the map: the height of the profile
+    assert_eq!(line(&p), from(2000.0, "profile"));
+    let mut ground = GroundEdits::default();
+    ground
+        .add_area(ground_square(
+            &p,
+            (800.0, 500.0),
+            500.0,
+            SurfaceClass::Grass,
+        ))
+        .unwrap();
+    ground.save(&proj).unwrap();
+    let (drawn, source) = line(&p);
+    assert_eq!(source.as_deref(), Some("drawn_wood"));
+    let drawn = drawn.unwrap();
+    assert!((1850.0..=1900.0).contains(&drawn), "{drawn}");
+    // measured trees win over it
+    list_cover(
+        &proj,
+        &mut p,
+        listed("hansen.tif", "CC BY 4.0", false),
+        &cover_below(0.6, 1300.0, 1740.0),
+    );
+    let (measured, source) = line(&p);
+    assert_eq!(source.as_deref(), Some("tree_cover"));
+    assert!(measured.unwrap() < drawn, "{measured:?}");
+    // and the project's own bands over everything
+    p.vegetation.bands = vec![BandSetting {
+        below_m: 1750.0,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: std::collections::BTreeMap::new(),
+    }];
+    assert_eq!(line(&p), from(1750.0, "bands"));
+}
+
+#[test]
+fn painted_scrub_near_the_tree_line_is_mountain_pine() {
+    // forest in the west up to about 1860 m, grass above it and a square of painted scrub on that
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1300.0,
+        ..Opts::default()
+    });
+    let mut ground = GroundEdits::default();
+    for (at, half, class) in [
+        ((800.0, 500.0), 500.0, SurfaceClass::Grass),
+        ((650.0, 500.0), 130.0, SurfaceClass::Scrub),
+    ] {
+        ground.add_area(ground_square(&p, at, half, class)).unwrap();
+    }
+    ground.save(&proj).unwrap();
+    let built = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = built.vegetation_report.as_ref().unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["tree_line_from"], "drawn_wood");
+    let (mut pines, mut scrub) = (0, 0);
+    for o in &built.vegetation {
+        let feature = o.id.as_ref().map_or("", |id| id.feature.as_str());
+        let inside = (o.x - 650.0).abs() <= 131.0 && (o.y - 500.0).abs() <= 131.0;
+        if feature.starts_with("dwarf_pine/thicket") && o.x > 500.0 {
+            assert!(inside, "{feature} at {} {}", o.x, o.y);
+            pines += 1;
+        }
+        scrub += usize::from(inside && feature.starts_with("scrub"));
+    }
+    assert!(pines > 500, "{pines}");
+    assert_eq!(scrub, 0);
+}
+
+#[test]
+fn a_mountain_map_without_tree_cover_is_warned() {
+    let said = |base_m: f32, slope: f64, climate: Climate| {
+        let (_dir, env, proj, mut p) = setup_with(Opts {
+            slope,
+            base_m,
+            climate,
+            ..Opts::default()
+        });
+        let count = |p: &Project| {
+            generate_with(&proj, p, &env.tools(), on(), &quiet)
+                .unwrap()
+                .warnings
+                .iter()
+                .filter(|w| w.contains("naves treecover fetch"))
+                .count()
+        };
+        let without = count(&p);
+        list_cover(
+            &proj,
+            &mut p,
+            listed("all.tif", "CC BY 4.0", false),
+            &cover_tiff(WEST, |_| 60),
+        );
+        (without, count(&p))
+    };
+    assert_eq!(said(1400.0, 0.6, Climate::Temperate), (1, 0));
+    // no ground above the line, and a profile without a belt
+    assert_eq!(said(500.0, 0.6, Climate::Temperate), (0, 0));
+    assert_eq!(said(700.0, 0.5, Climate::Cold), (0, 0));
 }
 
 #[test]

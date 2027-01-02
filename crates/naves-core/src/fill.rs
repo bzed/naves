@@ -64,8 +64,11 @@ pub struct FillPreset {
     pub density_per_ha: f64,
     /// Steeper ground gets nothing (degrees).
     pub max_slope_deg: f64,
-    /// From this slope the density is halved (degrees).
+    /// From this slope the density is halved (degrees), or falls evenly with [`FillPreset::at_max_slope`].
     pub half_density_from_deg: f64,
+    /// The part of the density that is left at `max_slope_deg`: from `half_density_from_deg` on it falls evenly to
+    /// that instead of being halved. `None` halves it.
+    pub at_max_slope: Option<f64>,
     /// The smallest and largest scale of the model.
     pub scale: (f64, f64),
     /// The largest tilt of a bush in degrees. The fill does not apply it ([`GeneratedObject`] has no tilt); the
@@ -74,6 +77,30 @@ pub struct FillPreset {
     /// Trees are spaced by their crowns (see [`CrownSpacing`]); `spacing_m` is then the least distance between two
     /// trees and `density_per_ha` is unused.
     pub crowns: bool,
+}
+
+impl FillPreset {
+    /// The part of the density that ground of `slope` degrees has; 0 on ground that is too steep.
+    fn slope_share(&self, slope: f64) -> f64 {
+        if !within(slope, self.max_slope_deg) {
+            return 0.0;
+        }
+        if slope < self.half_density_from_deg {
+            return 1.0;
+        }
+        let Some(least) = self.at_max_slope else {
+            return 0.5;
+        };
+        let part = (slope - self.half_density_from_deg)
+            / (self.max_slope_deg - self.half_density_from_deg);
+        // (no range between the two slopes: the least)
+        1.0 - (1.0 - least)
+            * if part.is_nan() {
+                1.0
+            } else {
+                part.clamp(0.0, 1.0)
+            }
+    }
 }
 
 /// Whether an area adds objects or removes them.
@@ -444,7 +471,7 @@ fn scale_of(preset: &FillPreset, u: f64) -> f64 {
 /// `Add` areas: per tile and area the candidates are Poisson-disc points at the preset's spacing; a candidate with
 /// a neighbouring tile's candidate of the same fill within the spacing is dropped when its hash is the lower; the
 /// rest are thinned to `density_per_ha * density_factor * density` and must lie inside the rings, outside every
-/// `Clear` area, pass the slope rule (none above `max_slope_deg`, half from `half_density_from_deg`), the `share`
+/// `Clear` area, pass the slope rule (none above `max_slope_deg`, fewer from `half_density_from_deg`), the `share`
 /// and not be `blocked`. A later area's object within 1.5 m of an earlier area's is dropped. Where `Add` areas of
 /// one preset overlap, the first of them in the list fills the overlap at the product of the factors. Lines and
 /// points are only checked with `blocked` and the `Clear` areas, and only the ones that touch an asked tile are
@@ -672,14 +699,9 @@ fn tile_objects(
                 continue;
             }
             let slope = f64::from(ctx.heightmap.sample(p.0, p.1).slope_deg());
-            if !within(slope, preset.max_slope_deg) {
+            keep *= preset.slope_share(slope);
+            if !accepts(u_thin, keep) {
                 continue;
-            }
-            if slope >= preset.half_density_from_deg {
-                keep *= 0.5;
-                if !accepts(u_thin, keep) {
-                    continue;
-                }
             }
             if !accepts(u_share, (ctx.share)(&area.preset, *p))
                 || (ctx.blocked)(*p, preset.form)
@@ -876,6 +898,7 @@ mod tests {
             density_per_ha: 100.0,
             max_slope_deg: 45.0,
             half_density_from_deg: 35.0,
+            at_max_slope: None,
             scale: (0.9, 1.1),
             tilt_deg: 0.0,
             crowns: false,

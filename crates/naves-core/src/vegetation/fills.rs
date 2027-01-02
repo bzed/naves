@@ -31,19 +31,29 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, TreeLine, TreeLineProfile, Wander, band_index_for,
-    belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
+    Band, DWARF_PINE_SPECIES, StandRule, TRANSITION_M, TreeLine, TreeLineProfile, Wander,
+    band_index_for, belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
     dwarf_patch_around, dwarf_patch_depth_real_m, edge_shift_real_m, effective_height_m,
     effective_margin_m, effective_shift_around_m, faces_away_from_sun, has_trees, horizontal,
-    in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll, size_line_m,
-    tree_line_at, tree_line_m, unit_of,
+    in_deep_gap, in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll,
+    real_height_m, size_line_m, tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::belt::{self, BeltPlants};
 use crate::vegetation::forest::Forest;
 use crate::vegetation::measured::{self, MeasuredCover, spacing_for_cover};
+use crate::vegetation::mountain::{
+    MountainGround, PINE_GAPS_UNDER_LINE_M, PINE_SCRUB_UNDER_LINE_M,
+};
 use crate::vegetation::stands::{self, CLOSEST, PATCH_FACTOR_MAX};
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, Stand, TreeTags};
+use crate::vegetation::tree_line::TreeLineFrom;
 
+/// The steepest ground with forest, its edge and its undergrowth (degrees) ...
+const WOOD_MAX_SLOPE_DEG: f64 = 60.0;
+/// ... the slope up to which they have their whole density (degrees) ...
+const WOOD_THINS_FROM_DEG: f64 = 40.0;
+/// ... and the part of it that is left on the steepest.
+const WOOD_AT_MAX_SLOPE: f64 = 0.25;
 /// Rows of an orchard are this far apart (map metres, design 5.5); the distance in a row is the preset's spacing.
 const ORCHARD_ROW_M: f64 = 8.0;
 /// Rows of a vineyard are this far apart (map metres).
@@ -130,6 +140,7 @@ pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, F
         density_per_ha,
         max_slope_deg: 45.0,
         half_density_from_deg: 35.0,
+        at_max_slope: None,
         scale: (0.9, 1.1),
         tilt_deg: if form == Form::Bush { 8.0 } else { 0.0 },
         crowns: false,
@@ -169,6 +180,14 @@ pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, F
             p.crowns = true;
         }
     }
+    // woods reach up steep slopes (mountain forest design 3)
+    for id in ["forest", "forest_edge", "undergrowth"] {
+        if let Some(p) = out.get_mut(id) {
+            p.max_slope_deg = WOOD_MAX_SLOPE_DEG;
+            p.half_density_from_deg = WOOD_THINS_FROM_DEG;
+            p.at_max_slope = Some(WOOD_AT_MAX_SLOPE);
+        }
+    }
     for o in overrides {
         if PRESET_IDS.contains(&o.id.as_str()) {
             out.insert(o.id.clone(), o.clone());
@@ -195,6 +214,7 @@ pub fn project_presets(project: &Project) -> BTreeMap<String, FillPreset> {
             density_per_ha: f.density_per_ha,
             max_slope_deg: f.max_slope_deg,
             half_density_from_deg: f.half_density_from_deg,
+            at_max_slope: None,
             scale: f.scale,
             tilt_deg: f.tilt_deg,
             crowns: false,
@@ -264,6 +284,9 @@ pub struct VegetationInput<'a> {
     pub crowns: &'a BTreeMap<String, f64>,
     /// The measured tree cover of the forest; `None` without tree cover files, the density is random then.
     pub measured: Option<&'a MeasuredCover>,
+    /// What the mountain pine follows (mountain forest design 2); `None` for a map without such ground, whose belt is
+    /// the one of its bands.
+    pub mountain: Option<&'a MountainGround>,
     /// Asked, the placement ends early with a part of the plants: the caller throws them away.
     pub stop: Stop,
 }
@@ -402,7 +425,40 @@ impl Builder<'_, '_> {
         let belt_tiles = belt_tiles(self.input);
         if !belt_tiles.is_empty() {
             let belt = BeltTiles::among(self.input, &belt_tiles);
-            self.out.areas.push(in_tiles("dwarf_pine", belt.ground));
+            if !belt.low.is_empty()
+                && let Some(base) = self.base.get("dwarf_pine")
+            {
+                // the single low pines above the belt (mountain forest design 2)
+                let mut low = base.clone();
+                LOW_PINE_PRESET.clone_into(&mut low.id);
+                low.spacing_m = LOW_PINE_SPACING_M;
+                low.density_per_ha = LOW_PINES_PER_HA * base.density_per_ha / DWARF_PINE_PER_HA;
+                if belt::belt_plants(self.input).is_some() {
+                    low.scale = own_plant_scale(base.scale);
+                }
+                self.out
+                    .extra_presets
+                    .insert(LOW_PINE_PRESET.to_owned(), low);
+                self.out.areas.push(in_tiles(LOW_PINE_PRESET, belt.low));
+            }
+            if self.input.mountain.is_some()
+                && let Some(base) = self.base.get("dwarf_pine")
+            {
+                // the few single trees of the Kampfzone at a density of their own: a twentieth of the belt's points
+                // would stay, and the others would only have been looked at
+                let mut tree = base.clone();
+                KAMPF_TREE_PRESET.clone_into(&mut tree.id);
+                tree.spacing_m = base.spacing_m.max(KAMPF_TREE_SPACING_M);
+                tree.density_per_ha = base.density_per_ha * KAMPF_TREE_ACCEPT;
+                self.out
+                    .extra_presets
+                    .insert(KAMPF_TREE_PRESET.to_owned(), tree);
+                self.out
+                    .areas
+                    .push(in_tiles(KAMPF_TREE_PRESET, belt.ground));
+            } else {
+                self.out.areas.push(in_tiles("dwarf_pine", belt.ground));
+            }
             if Wander::of(self.input.project).profile.data().belt_thickets {
                 // the closed thickets of the belt (design 9.6): the plants touch, at the spacing of a hedge
                 let key = THICKET_PRESET;
@@ -419,6 +475,12 @@ impl Builder<'_, '_> {
                     thicket.scale = thicket_scale(base.scale);
                     thicket.spacing_m = spacing;
                     thicket.density_per_ha = base.density_per_ha / (close * close);
+                    let fills = &self.input.project.fills;
+                    if self.input.mountain.is_some() && !fills.iter().any(|f| f.id == "dwarf_pine")
+                    {
+                        // the drawn thickets are closed on every slope that they stand on
+                        thicket.half_density_from_deg = thicket.max_slope_deg;
+                    }
                     if let Some(plants) = belt::belt_plants(self.input) {
                         self.belt_density(&mut thicket, base, plants, THICKET_COVER);
                     }
@@ -446,7 +508,9 @@ impl Builder<'_, '_> {
         }
         let grid = self.input.surfaces;
         let scrub = tiles_where(size, |low, high| {
-            cells_between(grid, low, high).any(|(class, _, _)| class == SurfaceClass::Scrub)
+            cells_between(grid, low, high).any(|(class, low, high)| {
+                class == SurfaceClass::Scrub && scrub_may_stand(self.input, low, high)
+            })
         });
         if !scrub.is_empty() {
             self.out.areas.push(in_tiles("scrub", scrub));
@@ -464,10 +528,7 @@ impl Builder<'_, '_> {
         plants: &BeltPlants,
         cover: f64,
     ) {
-        preset.scale = (
-            BELT_PLANT_SCALE.0 * base.scale.0 / DEFAULT_SCALE.0,
-            BELT_PLANT_SCALE.1 * base.scale.1 / DEFAULT_SCALE.1,
-        );
+        preset.scale = own_plant_scale(base.scale);
         preset.density_per_ha = belt::plants_per_ha(cover, plants.flat_radius_m, preset.scale)
             * (base.density_per_ha / DWARF_PINE_PER_HA);
         let most_per_ha = preset.density_per_ha * self.input.project.vegetation.density.max(1.0);
@@ -746,6 +807,12 @@ fn belt_tiles(input: &VegetationInput<'_>) -> BTreeSet<(i32, i32)> {
     let cell = f64::from(hm.cell_m);
     let side = input.frame.map_size_m();
     let mut tiles = BTreeSet::new();
+    let may_hold = |lowest: f64, highest: f64| {
+        belt_may_hold_between(input.bands, lowest, highest)
+            || input
+                .mountain
+                .is_some_and(|m| highest >= m.line_m() - PINE_SCRUB_UNDER_LINE_M)
+    };
     if !(input.bands.iter().any(is_belt) && cell > 0.0 && side > 0.0 && side.is_finite()) {
         return tiles;
     }
@@ -755,8 +822,7 @@ fn belt_tiles(input: &VegetationInput<'_>) -> BTreeSet<(i32, i32)> {
             let from = (f64::from(tx) * TILE_M, f64::from(ty) * TILE_M);
             // (the vertices around the tile: the height inside it is between them)
             if let Some((low, high)) = heights_between(hm, from, (from.0 + TILE_M, from.1 + TILE_M))
-                && belt_may_hold_between(
-                    input.bands,
+                && may_hold(
                     f64::from(low) / scale - margin,
                     f64::from(high) / scale + margin,
                 )
@@ -858,6 +924,8 @@ struct BeltTiles {
     patches: BTreeSet<(i32, i32)>,
     /// Those where it can have a closed thicket there.
     thickets: BTreeSet<(i32, i32)>,
+    /// Those where single low pines can stand above it.
+    low: BTreeSet<(i32, i32)>,
 }
 
 impl BeltTiles {
@@ -871,6 +939,9 @@ impl BeltTiles {
                 .filter(|&(x, y)| {
                     let low = (f64::from(x) * TILE_M, f64::from(y) * TILE_M);
                     let high = (low.0 + TILE_M, low.1 + TILE_M);
+                    if let Some(mountain) = input.mountain {
+                        return pine_may_stand_in_tile(input, mountain, fill, low);
+                    }
                     cells_between(input.surfaces, low, high).any(|(class, low, high)| {
                         belt_class(input, class) && belt_fill_may_stand(input, fill, low, high)
                     })
@@ -884,6 +955,11 @@ impl BeltTiles {
             ground: with(BeltFill::Singles),
             patches: with(BeltFill::Patches),
             thickets: with(BeltFill::Thickets),
+            low: if input.mountain.is_some() {
+                with(BeltFill::Low)
+            } else {
+                BTreeSet::new()
+            },
         }
     }
 }
@@ -903,6 +979,7 @@ fn belt_fill_may_stand(
     let cover = || input.measured.and_then(|m| m.most_belt_cover(low, high));
     // (without a cover a noise decides, which can be anything)
     let covered = match fill {
+        BeltFill::Low => false,
         BeltFill::Singles => true,
         BeltFill::Thickets => cover().is_none_or(|c| c >= measured::THICKET_FROM),
         BeltFill::Patches => cover().is_none_or(|c| {
@@ -919,6 +996,127 @@ fn belt_fill_may_stand(
     covered && belt_may_hold_in(input, low, high)
 }
 
+/// Whether [`pine_may_stand`] holds for a ground cell of the tile with the south-west corner `from`. The tile is looked
+/// at in squares: the heights of most of them allow nothing, and then their cells need not be asked.
+fn pine_may_stand_in_tile(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    fill: BeltFill,
+    from: (f64, f64),
+) -> bool {
+    const SQUARES: u32 = 32;
+    let side = TILE_M / f64::from(SQUARES);
+    (0..SQUARES)
+        .flat_map(|x| (0..SQUARES).map(move |y| (x, y)))
+        .any(|(x, y)| {
+            let low = (from.0 + f64::from(x) * side, from.1 + f64::from(y) * side);
+            let high = (low.0 + side, low.1 + side);
+            // (a cell on the border of the square reaches out of it)
+            let cell = input.surfaces.cell_m;
+            let wide = ((low.0 - cell, low.1 - cell), (high.0 + cell, high.1 + cell));
+            pine_heights_allow(input, mountain, fill, wide.0, wide.1)
+                && cells_between(input.surfaces, low, high).any(|(class, low, high)| {
+                    belt_class(input, class)
+                        && pine_may_stand(input, mountain, fill, class, low, high)
+                })
+        })
+}
+
+/// Whether the heights between `low` and `high` allow a plant of `fill` on any ground.
+fn pine_heights_allow(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    fill: BeltFill,
+    low: (f64, f64),
+    high: (f64, f64),
+) -> bool {
+    effective_between(input, low, high).is_some_and(|(lowest, highest)| match fill {
+        BeltFill::Thickets => highest >= mountain.line_m() - PINE_SCRUB_UNDER_LINE_M,
+        BeltFill::Low => above_the_belt(input, highest),
+        BeltFill::Singles | BeltFill::Patches => {
+            belt_may_hold_between(input.bands, lowest, highest)
+        }
+    })
+}
+
+/// Whether a place of an effective height of up to `highest` can lie above the last band.
+fn above_the_belt(input: &VegetationInput<'_>, highest: f64) -> bool {
+    /// A place picks no band from less than this under the top of the last one (the transition is half of it).
+    const FROM_M: f64 = 100.0;
+    (input.bands.last()).is_none_or(|top| highest >= top.below_m - FROM_M)
+}
+
+/// Whether [`dwarf_pine_share`] can be above 0 in the ground cell of `class` from `low` to `high` on a map with
+/// [`MountainGround`]: [`pine_at`] asks the same questions of a place.
+fn pine_may_stand(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    fill: BeltFill,
+    class: SurfaceClass,
+    low: (f64, f64),
+    high: (f64, f64),
+) -> bool {
+    let wide = widened(low, high);
+    let soft = is_pine_ground(class);
+    let thickets = fill == BeltFill::Thickets;
+    let scrub = thickets && mountain.scrub_within(wide.0, wide.1);
+    // (a place counts as forest up to half a cell outside the cells of the forest)
+    let gaps = thickets
+        && soft
+        && input.forest.most_signed_edge_m(wide.0, wide.1) >= -2.0 * input.forest.cell_m();
+    let above = fill == BeltFill::Low && soft;
+    // without measured low growth the belt has nothing but single trees where the map draws it, and the cover that is
+    // assumed above drawn wood is never a thicket
+    let belt = fill != BeltFill::Low
+        && (soft || class == SurfaceClass::Scrub)
+        && (fill == BeltFill::Singles
+            || input
+                .measured
+                .is_some_and(|m| m.belt_is_measured_in(wide.0, wide.1))
+            || !(mountain.has_drawn_belt()
+                || (thickets && mountain.line_from() == TreeLineFrom::DrawnWood)));
+    if !(scrub || gaps || above || belt) {
+        return false;
+    }
+    let Some((lowest, highest)) = effective_between(input, wide.0, wide.1) else {
+        return false;
+    };
+    let line = mountain.line_m();
+    (scrub && highest >= line - PINE_SCRUB_UNDER_LINE_M)
+        || (gaps && highest > line - PINE_GAPS_UNDER_LINE_M)
+        || (above && above_the_belt(input, highest))
+        || (belt
+            && belt_may_hold_between(input.bands, lowest, highest)
+            && (fill != BeltFill::Singles || lowest < line + kampfzone_m(input))
+            && belt_fill_may_stand(input, fill, low, high))
+}
+
+/// How deep the Kampfzone of the profile is (real metres).
+fn kampfzone_m(input: &VegetationInput<'_>) -> f64 {
+    Wander::of(input.project).profile.data().kampfzone_m
+}
+
+/// Whether ordinary scrub can stand in the cell of scrub from `low` to `high`: on a map with [`MountainGround`] only
+/// where not all of it is left to the mountain pine ([`mountain_has_scrub`]).
+fn scrub_may_stand(input: &VegetationInput<'_>, low: (f64, f64), high: (f64, f64)) -> bool {
+    let Some(mountain) = input.mountain else {
+        return true;
+    };
+    let wide = widened(low, high);
+    !mountain.is_scrub(middle(low, high))
+        || effective_between(input, wide.0, wide.1)
+            .is_none_or(|(lowest, _)| !mountain.all_scrub_is_pine_from(lowest))
+}
+
+/// The box from `low` to `high` and a little more than any rounding of its border.
+fn widened(low: (f64, f64), high: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+    const ROUNDING_M: f64 = 0.001;
+    (
+        (low.0 - ROUNDING_M, low.1 - ROUNDING_M),
+        (high.0 + ROUNDING_M, high.1 + ROUNDING_M),
+    )
+}
+
 fn middle(low: (f64, f64), high: (f64, f64)) -> (f64, f64) {
     (f64::midpoint(low.0, high.0), f64::midpoint(low.1, high.1))
 }
@@ -930,9 +1128,17 @@ fn apart_m(low: (f64, f64), high: (f64, f64)) -> f64 {
 
 /// Whether the effective height of a place in the box from `low` to `high` can lie in a belt of bushes.
 fn belt_may_hold_in(input: &VegetationInput<'_>, low: (f64, f64), high: (f64, f64)) -> bool {
-    let Some((lowest, highest)) = heights_between(input.heightmap, low, high) else {
-        return false;
-    };
+    effective_between(input, low, high)
+        .is_some_and(|(lowest, highest)| belt_may_hold_between(input.bands, lowest, highest))
+}
+
+/// A range that holds the effective height of every place in the box from `low` to `high`.
+fn effective_between(
+    input: &VegetationInput<'_>,
+    low: (f64, f64),
+    high: (f64, f64),
+) -> Option<(f64, f64)> {
+    let (lowest, highest) = heights_between(input.heightmap, low, high)?;
     let scale = if input.project.scale.height > 0.0 {
         input.project.scale.height
     } else {
@@ -945,11 +1151,10 @@ fn belt_may_hold_in(input: &VegetationInput<'_>, low: (f64, f64), high: (f64, f6
         Wander::of(input.project),
     );
     // (a centimetre for the rounding of the interpolation)
-    belt_may_hold_between(
-        input.bands,
+    Some((
         (f64::from(lowest) - 0.01) / scale + down,
         (f64::from(highest) + 0.01) / scale + up,
-    )
+    ))
 }
 
 /// The lowest and the highest vertex around the box from `low` to `high`: the ground in it lies between them. `None`
@@ -973,6 +1178,12 @@ fn heights_between(hm: &Heightmap, low: (f64, f64), high: (f64, f64)) -> Option<
 /// The share of the candidates of the dwarf-pine belt outside its patches that stay, in the lowest Kampfzone of the
 /// belt (single small trees of the last tree band).
 const KAMPF_TREE_ACCEPT: f64 = 0.05;
+
+/// The fill of these trees on a mountain map, where they have a density of their own.
+pub(super) const KAMPF_TREE_PRESET: &str = "dwarf_pine/tree";
+
+/// The least distance of two of them there, in metres.
+const KAMPF_TREE_SPACING_M: f64 = 6.0;
 /// The share of the plants inside a patch of the belt's Kampfzone that are small trees.
 pub(super) const KAMPF_TREE_SHARE: f64 = 0.04;
 /// The factor on the scale of the small trees of the belt (the spec says 0.5 to 0.7; the scale of a plant is 0.9 to
@@ -983,6 +1194,12 @@ pub(super) const THICKET_PRESET: &str = "dwarf_pine/thicket";
 /// The key of the preset of the belt's patches: the dwarf-pine preset with the spacing and the density of the
 /// largest factor of a patch (4.8).
 const PATCH_PRESET: &str = "dwarf_pine/patch";
+/// The key of the preset of the single low pines above the belt: the dwarf-pine preset, at [`LOW_PINES_PER_HA`].
+pub(super) const LOW_PINE_PRESET: &str = "dwarf_pine/low";
+/// The single low pines above the belt, per hectare of hollow grass of the map: at most 2, so a little less on average ...
+const LOW_PINES_PER_HA: f64 = 1.5;
+/// ... and the least distance between two of them (map metres).
+const LOW_PINE_SPACING_M: f64 = 15.0;
 /// The plants of a patch thin over this many real metres towards its edge ...
 const PATCH_FRINGE_REAL_M: f64 = 15.0;
 /// ... down to this chance of a plant at the edge.
@@ -1021,6 +1238,14 @@ fn mean_scale(preset: Option<&FillPreset>) -> f64 {
 /// The spacing of a thicket as a share of the hedge spacing (design 9.7: about 0.8 of the scaled crown). The tags
 /// carry no crown radius, so this is a factor on the spacing the thicket had before.
 const THICKET_SPACING_FACTOR: f64 = 0.8;
+
+/// The scale of the belt's own plants for the scale `patch` of the `dwarf_pine` preset.
+fn own_plant_scale(patch: (f64, f64)) -> (f64, f64) {
+    (
+        BELT_PLANT_SCALE.0 * patch.0 / DEFAULT_SCALE.0,
+        BELT_PLANT_SCALE.1 * patch.1 / DEFAULT_SCALE.1,
+    )
+}
 
 /// Whether the altitude band at `at` is a belt of bushes.
 fn in_belt(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
@@ -1114,8 +1339,22 @@ pub(super) fn below_size_line_m(input: &VegetationInput<'_>, effective_m: f64) -
 }
 
 /// The measured cover of the belt at `at` (measured density design 5.5); `None` where its noise decides.
+///
+/// Above a tree line that the drawn wood gives the cover is assumed as above measured trees.
 fn belt_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> Option<f64> {
-    input.measured?.belt_cover(input.project, at, effective_m)
+    let project = input.project;
+    if let Some(mountain) = input.mountain
+        && mountain.line_from() == TreeLineFrom::DrawnWood
+        && !input.measured.is_some_and(|m| m.belt_is_measured(at))
+    {
+        return Some(measured::assumed_cover(
+            project,
+            at,
+            effective_m,
+            mountain.line_m(),
+        ));
+    }
+    input.measured?.belt_cover(project, at, effective_m)
 }
 
 /// Whether `at`, of the effective height `effective_m`, lies in a patch of the dwarf-pine belt: the patches cover the
@@ -1491,6 +1730,12 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
         return 0.0;
     }
     let site = site(input, at);
+    if input
+        .mountain
+        .is_some_and(|mountain| mountain_has_scrub(input, mountain, site, at))
+    {
+        return 0.0;
+    }
     let Some(band) = site.band.and_then(|i| input.bands.get(i)) else {
         return 0.0;
     };
@@ -1532,12 +1777,192 @@ fn belt_class(input: &VegetationInput<'_>, class: SurfaceClass) -> bool {
     ) || (class == SurfaceClass::Snow && tundra())
 }
 
-/// Which of the fills of the dwarf-pine belt asks: the single trees of the Kampfzone, the patches or the thickets.
+/// Which of the fills of the dwarf-pine belt asks: the single trees of the Kampfzone, the patches, the thickets or the
+/// single low pines above the belt.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BeltFill {
     Singles,
     Patches,
     Thickets,
+    Low,
+}
+
+/// The mountain pine that stands at a place of a map with [`MountainGround`] (mountain forest design 2).
+#[derive(Clone, Copy)]
+enum Pine {
+    /// None.
+    Nothing,
+    /// A closed thicket.
+    Thicket,
+    /// A patch.
+    Patch,
+    /// A small tree between the patches, in the Kampfzone.
+    Tree,
+    /// A single low pine above the belt.
+    Low,
+}
+
+/// The ground that mountain pine has where no scrub is drawn: grass and the floor of the forest, never rock, scree or
+/// snow.
+fn is_pine_ground(class: SurfaceClass) -> bool {
+    matches!(
+        class,
+        SurfaceClass::Grass
+            | SurfaceClass::Meadow
+            | SurfaceClass::ForestConifer
+            | SurfaceClass::ForestDeciduous
+    )
+}
+
+/// Whether the belt of bushes at `site` follows measured low growth.
+fn in_measured_belt(input: &VegetationInput<'_>, site: Site, at: (f64, f64)) -> bool {
+    site.band
+        .and_then(|i| input.bands.get(i))
+        .is_some_and(is_belt)
+        && input.measured.is_some_and(|m| m.belt_is_measured(at))
+}
+
+/// Whether the ground at `at` is drawn scrub that is mountain pine instead: from 500 m below the tree line up, but not
+/// where measured low growth says how much of the belt is covered.
+fn is_drawn_pine(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    site: Site,
+    at: (f64, f64),
+) -> bool {
+    mountain.scrub_is_pine(input.project.vegetation.seed, at, site.effective_m)
+        && !in_measured_belt(input, site, at)
+}
+
+/// Whether the plants of the mountain pine are all that drawn scrub at `at` has, so that no ordinary scrub stands there:
+/// where it is mountain pine ([`is_drawn_pine`]), and in the belt where measured low growth says how much grows.
+fn mountain_has_scrub(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    site: Site,
+    at: (f64, f64),
+) -> bool {
+    in_measured_belt(input, site, at) || is_drawn_pine(input, mountain, site, at)
+}
+
+/// What mountain pine stands at `at`: thickets on drawn scrub, cut by narrow gaps; patches in the gaps between the last
+/// trees; above the tree line what the low growth of a file measures, else nothing more where the map draws its belt,
+/// else the assumed belt; single low pines in the hollows above. Without drawn scrub none stands on rock or on a crest.
+fn pine_at(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    site: Site,
+    at: (f64, f64),
+) -> Pine {
+    let (project, effective_m) = (input.project, site.effective_m);
+    let seed = project.vegetation.seed;
+    let class = input.surfaces.at(at.0, at.1);
+    if !belt_class(input, class) {
+        return Pine::Nothing;
+    }
+    if is_drawn_pine(input, mountain, site, at) {
+        return if stands::in_thicket_gap(seed, &project.scale, at) {
+            Pine::Nothing
+        } else {
+            Pine::Thicket
+        };
+    }
+    let scrub = class == SurfaceClass::Scrub;
+    if !scrub && (!is_pine_ground(class) || mountain.is_crest(at)) {
+        return Pine::Nothing;
+    }
+    let Some(band) = site.band.and_then(|i| input.bands.get(i)) else {
+        return if !scrub && mountain.is_hollow(at) {
+            Pine::Low
+        } else {
+            Pine::Nothing
+        };
+    };
+    if has_trees(band) {
+        return if !scrub && in_pine_gap(input, mountain, site, at) {
+            Pine::Thicket
+        } else {
+            Pine::Nothing
+        };
+    }
+    if !is_belt(band) {
+        return Pine::Nothing;
+    }
+    let measured = in_measured_belt(input, site, at);
+    let tree = || {
+        if in_kampfzone(input, site) {
+            Pine::Tree
+        } else {
+            Pine::Nothing
+        }
+    };
+    if !measured && mountain.has_drawn_belt() {
+        return tree();
+    }
+    if in_thicket(input, at, effective_m) {
+        Pine::Thicket
+    } else if in_patch(input, at, effective_m) {
+        Pine::Patch
+    } else {
+        tree()
+    }
+}
+
+/// Whether [`pine_at`] can have a plant of `fill` at `at`, by the ground and the real height alone: the effective height
+/// of a place costs several noises, and most candidates of a tile are not on such ground.
+fn pine_may_grow(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    fill: BeltFill,
+    at: (f64, f64),
+) -> bool {
+    let class = input.surfaces.at(at.0, at.1);
+    let soft = is_pine_ground(class);
+    let scrub = mountain.is_scrub(at);
+    if !(soft || scrub || class == SurfaceClass::Scrub) {
+        return false;
+    }
+    let profile = Wander::of(input.project).profile;
+    let highest = real_height_m(input.heightmap, input.project.scale.height, at)
+        + effective_margin_m(profile);
+    let line = mountain.line_m();
+    let in_belt = || {
+        highest >= line - TRANSITION_M / 2.0
+            && (fill == BeltFill::Singles
+                || !mountain.has_drawn_belt()
+                || input.measured.is_some_and(|m| m.belt_is_measured(at)))
+    };
+    match fill {
+        BeltFill::Low => soft && highest >= line && mountain.is_hollow(at),
+        BeltFill::Thickets => {
+            (scrub && highest >= line - PINE_SCRUB_UNDER_LINE_M)
+                || (soft && highest >= line - PINE_GAPS_UNDER_LINE_M && input.forest.is_forest(at))
+                || in_belt()
+        }
+        BeltFill::Patches | BeltFill::Singles => in_belt(),
+    }
+}
+
+/// Whether a place in a band with trees lies in a gap of the thinning forest that mountain pine fills: the gaps that open
+/// first, on a share of the forest's ground that rises from 0 at 300 m below the tree line to 30 % at it, but never more
+/// than the measured cover leaves open. A dense stand has no gaps.
+fn in_pine_gap(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    site: Site,
+    at: (f64, f64),
+) -> bool {
+    let share = mountain.gap_share(site.effective_m);
+    if share <= 0.0 || !input.forest.is_forest(at) {
+        return false;
+    }
+    let (seed, scale) = (input.project.vegetation.seed, &input.project.scale);
+    // by the noise that thins the trees there: that of the measured cover or that of the tree line
+    if let Some(cover) = measured_cover(input, &Place::new(input, at)) {
+        let open = 1.0 - spacing_for_cover(cover).share;
+        return in_deep_gap(measured::clump(seed, scale, at), share.min(open));
+    }
+    !in_forest_stand(input, site, at) && in_deep_gap(clump_noise(seed, scale, at), share)
 }
 
 /// The share of a fill of the dwarf-pine belt that stays at `at`, in a band with bushes and no trees and on the ground
@@ -1546,7 +1971,23 @@ enum BeltFill {
 /// singles stand outside both, in the Kampfzone. Thickets and patches of the belt's own plants are thinner where the
 /// larger ones stand ([`belt::place_factor`]).
 fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64)) -> f64 {
+    if input
+        .mountain
+        .is_some_and(|mountain| !pine_may_grow(input, mountain, fill, at))
+    {
+        return 0.0;
+    }
     let site = site(input, at);
+    let crowns =
+        || belt::belt_plants(input).map_or(1.0, |plants| belt::place_factor(input, plants, site));
+    if let Some(mountain) = input.mountain {
+        return match (pine_at(input, mountain, site, at), fill) {
+            (Pine::Thicket, BeltFill::Thickets) => crowns(),
+            (Pine::Patch, BeltFill::Patches) => patch_share(input, site, at) * crowns(),
+            (Pine::Tree, BeltFill::Singles) | (Pine::Low, BeltFill::Low) => 1.0,
+            _ => 0.0,
+        };
+    }
     if !site
         .band
         .and_then(|i| input.bands.get(i))
@@ -1555,8 +1996,6 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64))
     {
         return 0.0;
     }
-    let crowns =
-        || belt::belt_plants(input).map_or(1.0, |plants| belt::place_factor(input, plants, site));
     if in_thicket(input, at, site.effective_m) {
         return if fill == BeltFill::Thickets {
             crowns()
@@ -1566,15 +2005,17 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64))
     }
     let patch = in_patch(input, at, site.effective_m);
     match fill {
-        BeltFill::Patches if patch => {
-            stands::patch_factor(input.project.vegetation.seed, &input.project.scale, at)
-                / PATCH_FACTOR_MAX
-                * patch_fringe(input, at, site.effective_m)
-                * crowns()
-        }
+        BeltFill::Patches if patch => patch_share(input, site, at) * crowns(),
         BeltFill::Singles if !patch && in_kampfzone(input, site) => KAMPF_TREE_ACCEPT,
         _ => 0.0,
     }
+}
+
+/// The share of the candidates of the patches that stay at `at` in a patch: the factor of the place out of the largest,
+/// less towards the edge of the patch.
+fn patch_share(input: &VegetationInput<'_>, site: Site, at: (f64, f64)) -> f64 {
+    stands::patch_factor(input.project.vegetation.seed, &input.project.scale, at) / PATCH_FACTOR_MAX
+        * patch_fringe(input, at, site.effective_m)
 }
 
 /// The share of the candidates of `preset` that stay at `at`, 0 to 1 (only the fills of areas ask). The default
@@ -1657,6 +2098,7 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
             let fill = match preset {
                 THICKET_PRESET => BeltFill::Thickets,
                 PATCH_PRESET => BeltFill::Patches,
+                LOW_PINE_PRESET => BeltFill::Low,
                 _ => BeltFill::Singles,
             };
             dwarf_pine_share(input, fill, at)
@@ -1770,6 +2212,12 @@ pub fn place_fills(
         let bush_preset = all.get(base).is_some_and(|p| p.form == Form::Bush);
         !(bush_preset && is_tree(&o.model) && input.mask.blocked((o.x, o.y), Form::Tree))
     });
+    // no tree on drawn rock and scree near the tree line, whichever fill asks for one (mountain forest design 2)
+    if let Some(mountain) = input.mountain {
+        objects.retain(|o| {
+            !(is_tree(&o.model) && mountain.is_treeless(input.project, input.heightmap, (o.x, o.y)))
+        });
+    }
     // trees get smaller towards the tree line, and the small trees of the belt are small (design 9.5); the factor
     // belongs to the place only, so it is the same whichever tiles are asked for
     let own_plants = belt::belt_plants(input).is_some();

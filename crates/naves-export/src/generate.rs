@@ -124,7 +124,7 @@ use naves_core::validate::{
 };
 use naves_core::vegetation::belt::split_belt;
 use naves_core::vegetation::floor::{FloorInput, conifer_shares};
-use naves_core::vegetation::region::map_warnings;
+use naves_core::vegetation::region::{map_warnings, tree_cover_warning};
 use naves_core::vegetation::tags::project_tags;
 use naves_core::vegetation::{TREE_PRESET, VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
@@ -13154,7 +13154,6 @@ pub(crate) fn generate_in_pool(
         // road beds are painted over it
         let planted = if let Some(around) = around.filter(|_| stages.vegetation) {
             stop.check()?;
-            warnings.extend(map_warnings(project, &heightmap));
             progress("Deciding where the forest grows");
             // the user's ground edits on a copy (their report comes from the real application below): the forest stays off
             // what the user painted to a class that is no forest
@@ -13181,6 +13180,9 @@ pub(crate) fn generate_in_pool(
                 &mut surfaces,
             )?;
             stop.check()?;
+            let tree_line_m = ground.tree_line.map(|(line, _)| line);
+            warnings.extend(map_warnings(project, &heightmap, tree_line_m));
+            warnings.extend(tree_cover_warning(project, &heightmap, tree_line_m));
             if project.sources.tree_cover.is_empty()
                 && project.vegetation.density > 0.0
                 && ground.forest.has_forest()
