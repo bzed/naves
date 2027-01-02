@@ -27,7 +27,8 @@
 use naves_core::climate::Climate;
 use naves_core::project::Project;
 use naves_core::weather::{
-    RealWeather, WeatherSettings, humidity_baseline, sun_times, weather_chances, wind_to_vector,
+    RealWeather, WeatherSettings, humidity_baseline, soft_max_temp, sun_times, weather_chances,
+    wind_to_vector,
 };
 
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
@@ -280,7 +281,7 @@ fn class_body(project: &Project) -> String {
     body.push_str(NO_WEATHER_BODY);
     body.push('\n');
     if let Some(real) = &weather.real {
-        body.push_str(&real_init_block(real));
+        body.push_str(&real_init_block(real, weather.max_temp_c));
         body.push_str(BASE_TEMP_BLOCK);
         body.push_str(LAPSE_POSITION_BLOCK);
         body.push_str(WEATHER_MACHINE_BLOCK);
@@ -333,14 +334,28 @@ fn limits_block(project: &Project, weather: &WeatherSettings) -> String {
 }
 
 /// The `Init` of a map with a table, the month it keeps and the moist lapse rate its temperature needs.
-fn real_init_block(real: &RealWeather) -> String {
+///
+/// The day and the night of a month come down towards `max_temp_c` with [`soft_max_temp`], which keeps a hot month
+/// warmer than the mild ones and never reaches the limit; the script's own clamp is the last guard.
+fn real_init_block(real: &RealWeather, max_temp_c: f64) -> String {
     let sun = sun_times(real.lat);
     let sunrise_jan = sun.sunrise_jan;
     let sunset_jan = sun.sunset_jan;
     let sunrise_jul = sun.sunrise_jul;
     let sunset_jul = sun.sunset_jul;
-    let t_min = month_list(real.t_min_c.iter().copied());
-    let t_max = month_list(real.t_max_c.iter().copied());
+    // the same function for both, so a night stays below its day
+    let t_min = month_list(
+        real.t_min_c
+            .iter()
+            .copied()
+            .map(|t| soft_max_temp(t, max_temp_c)),
+    );
+    let t_max = month_list(
+        real.t_max_c
+            .iter()
+            .copied()
+            .map(|t| soft_max_temp(t, max_temp_c)),
+    );
     let humidity = month_list(real.rel_humidity.iter().copied().map(humidity_baseline));
     let snow_share = month_list(real.snow_share.iter().copied());
     let wind_x = month_list(

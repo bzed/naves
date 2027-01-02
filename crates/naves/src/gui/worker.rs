@@ -29,8 +29,8 @@ use super::models;
 pub enum BuildMsg {
     /// A progress line.
     Progress(String),
-    /// The build finished.
-    Done(BuildOutput),
+    /// The build finished. Boxed: the report is the largest message this channel carries by far.
+    Done(Box<BuildOutput>),
     /// The build failed.
     Failed {
         /// Why.
@@ -74,7 +74,7 @@ impl BuildWorker {
                 send(BuildMsg::Progress(line.to_string()));
             });
             send(match result {
-                Ok(out) => BuildMsg::Done(out),
+                Ok(out) => BuildMsg::Done(Box::new(out)),
                 Err(error) => BuildMsg::Failed {
                     needs_osm_copy: matches!(
                         error.downcast_ref::<BuildError>(),

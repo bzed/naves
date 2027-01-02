@@ -15,8 +15,14 @@ use crate::project::{ProjectError, invalid};
 /// The lowest temperature a map has when the project does not set one, in °C.
 pub const DEFAULT_MIN_TEMP_C: f64 = -20.0;
 
-/// The highest temperature a map has when the project does not set one, in °C.
-pub const DEFAULT_MAX_TEMP_C: f64 = 38.0;
+/// The highest temperature a map has when the project does not set one, in °C: 30, where a resting player in light
+/// clothes starts to overheat. The game's scripts give the heat comfort of the air alone as `(T - 24) / 40` and the
+/// first heat warning at 0.15, which is `T = 30`.
+pub const DEFAULT_MAX_TEMP_C: f64 = 30.0;
+
+/// How far below the map's highest temperature ([`WeatherSettings::max_temp_c`]) the months of a real weather table
+/// keep the values they have; above it they come down towards the limit, see [`soft_max_temp`].
+const SOFT_LIMIT_KNEE_C: f64 = 5.0;
 
 /// The longest `source` line of a real weather table.
 const MAX_SOURCE_CHARS: usize = 500;
@@ -150,8 +156,8 @@ impl WeatherSettings {
 /// Every value is per month, January first. The temperatures are the mean daily maximum and minimum of the
 /// reference period 1991 to 2020 at [`RealWeather::ref_elevation_m`]; the shares and the probabilities are
 /// fractions from 0 to 1. The script keeps the temperature of a month, with its height term, inside the project's
-/// limits ([`WeatherSettings::min_temp_c`], [`WeatherSettings::max_temp_c`]): a value beyond them is clamped, not
-/// scaled, so the months of a mild year keep the distances they have.
+/// limits ([`WeatherSettings::min_temp_c`], [`WeatherSettings::max_temp_c`]): a hot month comes down towards the
+/// limit with [`soft_max_temp`], so that the warmest month stays the warmest, and a cold one is clamped.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RealWeather {
@@ -373,6 +379,24 @@ pub fn moist_lapse_per_100m(temp_c: f64) -> f64 {
 pub fn lapse_per_100m(temp_c: f64, humidity: f64) -> f64 {
     DRY_LAPSE_PER_100M
         + (moist_lapse_per_100m(temp_c) - DRY_LAPSE_PER_100M) * humidity.clamp(0.0, 1.0)
+}
+
+/// `temp_c` brought down softly to `max_temp_c`, in °C.
+///
+/// Up to a knee of five degrees under the limit the value is unchanged; above it the value is
+/// `knee + 5 · (1 - exp(-(t - knee) / 5))`, which rises with `t` and stays below the limit without reaching it. A
+/// limit that clamped instead would put every hot month on the limit, and a desert's July would be as warm as its
+/// June. The cold side is not touched, and a value that is not a number stays one.
+#[must_use]
+pub fn soft_max_temp(temp_c: f64, max_temp_c: f64) -> f64 {
+    if !max_temp_c.is_finite() || temp_c.is_nan() {
+        return temp_c;
+    }
+    let knee = max_temp_c - SOFT_LIMIT_KNEE_C;
+    if temp_c <= knee {
+        return temp_c;
+    }
+    knee + SOFT_LIMIT_KNEE_C * (1.0 - (-(temp_c - knee) / SOFT_LIMIT_KNEE_C).exp())
 }
 
 /// How saturated the air of a month counts, from 0 to 1, for a mean relative humidity of `rel_humidity`.

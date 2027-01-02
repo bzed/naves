@@ -5,7 +5,7 @@
 
 use naves_core::climate::Climate;
 use naves_core::project::Project;
-use naves_core::weather::{RealWeather, WeatherSettings, sun_times};
+use naves_core::weather::{RealWeather, WeatherSettings, soft_max_temp, sun_times};
 use naves_export::scripts::{MISSION_SCRIPT_DIR, mission_script, world_data_class};
 use naves_export::weather_fetch::SOURCE;
 
@@ -134,20 +134,21 @@ fn script_without_weather_unchanged() {
 #[test]
 fn script_with_a_table_matches_the_goldens() {
     // One golden per climate: the same fixed table, so the copies differ only in the class the climate brings.
-    for (climate, expected) in [
-        (
-            Climate::Temperate,
-            include_str!("data/scripts/real_temperate.c"),
-        ),
-        (Climate::Cold, include_str!("data/scripts/real_cold.c")),
-        (Climate::Dry, include_str!("data/scripts/real_dry.c")),
+    // `NAVES_BLESS=1` writes them from this build, as `tests/common` does; the diff that leaves is the build's
+    // output, so read it.
+    for (climate, file) in [
+        (Climate::Temperate, "tests/data/scripts/real_temperate.c"),
+        (Climate::Cold, "tests/data/scripts/real_cold.c"),
+        (Climate::Dry, "tests/data/scripts/real_dry.c"),
     ] {
-        assert_eq!(
-            mission_script(&real_project(climate)),
-            expected,
-            "{}",
-            climate.id()
-        );
+        let text = mission_script(&real_project(climate));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        if std::env::var_os("NAVES_BLESS").is_some_and(|v| v == "1") {
+            std::fs::write(&path, &text).unwrap();
+            continue;
+        }
+        let want = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, want, "{}: {}", climate.id(), path.display());
     }
 }
 
@@ -188,7 +189,7 @@ fn script_limits_only() {
     p.weather = Some(WeatherSettings::default());
     let text = mission_script(&p);
     assert!(text.contains("NAVES_MIN_TEMP = -20.0000"), "{text}");
-    assert!(text.contains("NAVES_MAX_TEMP = 38.0000"), "{text}");
+    assert!(text.contains("NAVES_MAX_TEMP = 30.0000"), "{text}");
     assert!(
         text.contains("super.GetBaseEnvTemperatureAtPosition(pos)"),
         "{text}"
@@ -249,6 +250,85 @@ fn script_real_weather_every_climate() {
         };
         assert!(text.contains(wind_max), "{}: {text}", climate.id());
     }
+}
+
+/// The twelve numbers of `name`, as the script's array initialiser writes them; empty when the script has no such
+/// array, and a value that is no number is NaN, which every assertion below catches.
+fn month_values(text: &str, name: &str) -> Vec<f64> {
+    let after = text
+        .find(&format!("{name} = {{"))
+        .map(|at| at + name.len() + 4);
+    let Some(rest) = after.and_then(|at| text.get(at..)) else {
+        return Vec::new();
+    };
+    let values = rest.split_once('}').map_or(rest, |(before, _)| before);
+    values
+        .split(',')
+        .map(|value| value.trim().parse::<f64>().unwrap_or(f64::NAN))
+        .collect()
+}
+
+/// A hot year: a desert by day, twelve degrees cooler at night.
+fn hot_weather() -> RealWeather {
+    let mut real = real_weather();
+    real.t_max_c = [
+        20.0, 22.0, 25.0, 28.0, 32.0, 36.0, 38.4, 37.5, 33.0, 28.0, 23.0, 20.0,
+    ];
+    real.t_min_c = real.t_max_c.map(|day| day - 12.0);
+    real
+}
+
+/// The hot months come towards the limit of the map without being clamped onto it, so July stays warmer than June
+/// and the night stays under its day (#149).
+#[test]
+fn script_hot_months_come_down_to_the_limit_softly() {
+    let mut p = real_project(Climate::Dry);
+    p.weather = Some(WeatherSettings {
+        real: Some(hot_weather()),
+        ..WeatherSettings::default()
+    });
+    let text = mission_script(&p);
+    let day = month_values(&text, "m_MaxTemps");
+    let night = month_values(&text, "m_MinTemps");
+    assert_eq!(day.len(), 12, "{text}");
+    assert_eq!(night.len(), 12, "{text}");
+    for (index, (&d, &n)) in day.iter().zip(&night).enumerate() {
+        let month = index + 1;
+        assert!(n <= d, "month {month}: night {n} above day {d}");
+        assert!(d <= 30.0, "month {month}: day {d} above the limit");
+        assert!(n <= 30.0, "month {month}: night {n} above the limit");
+    }
+    // a month under the knee is the table's value, a hot one is what the function makes of it
+    assert!((day[0] - 20.0).abs() < 1e-3, "{day:?}");
+    assert!((day[6] - soft_max_temp(38.4, 30.0)).abs() < 1e-3, "{day:?}");
+    assert!(
+        (night[6] - soft_max_temp(26.4, 30.0)).abs() < 1e-3,
+        "{night:?}"
+    );
+    // the order of the months holds: June under July, July under the limit, and warmer than the months beside it
+    assert!(
+        day[6] > day[5] && day[6] > day[7] && day[7] > day[8],
+        "{day:?}"
+    );
+}
+
+/// A limit the project sets itself counts the same way.
+#[test]
+fn script_hot_months_come_down_to_a_limit_of_the_project() {
+    let mut p = real_project(Climate::Dry);
+    p.weather = Some(WeatherSettings {
+        max_temp_c: 25.0,
+        real: Some(hot_weather()),
+        ..WeatherSettings::default()
+    });
+    let text = mission_script(&p);
+    let day = month_values(&text, "m_MaxTemps");
+    assert_eq!(day.len(), 12, "{text}");
+    assert!(text.contains("NAVES_MAX_TEMP = 25.0000"), "{text}");
+    for (index, &d) in day.iter().enumerate() {
+        assert!(d <= 25.0, "month {}: {d}", index + 1);
+    }
+    assert!((day[6] - soft_max_temp(38.4, 25.0)).abs() < 1e-3, "{day:?}");
 }
 
 #[test]

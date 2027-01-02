@@ -39,6 +39,15 @@ All notable changes to this project are documented here. The format follows
   of a marked trail on the forestry road that belongs to it. On the Berchtesgaden example about 18 km of track that
   had no road at all appear, and the driveway bridges of such a track are built as roads, so `bridge_painted` tells
   them no more. `demanding_mountain_hiking` and harder, and a bad `trail_visibility`, keep their meaning.
+- **The highest temperature of a map is 30 °C by default**, where a resting player in light clothes starts to
+  overheat: the game's scripts build the heat comfort of the air alone as `(T - 24) / 40` and warn from 0.15 on,
+  which is 30 °C. The hot months of a fetched table are not clamped onto the limit: up to 5 °C under it a month
+  keeps its value, above that it comes down towards the limit, so a July of 38.4 °C becomes 29.7 °C and stays warmer
+  than June. The night goes through the same rule and stays below its day, and a `max_temp_c` of your own counts the
+  same way.
+- **A build says whose temperatures a map without `[weather.real]` has**, with the command that fetches the real
+  ones of its place: "The map has the temperatures of Nasdara; `naves weather fetch` fetches the real ones of its
+  place". A dry map without a table had Nasdara's 38.4 °C by day in July, and nothing said so (#149).
 
 ### Added
 

@@ -44,6 +44,17 @@ impl Climate {
         }
     }
 
+    /// The vanilla map whose weather a map of this climate has: `Livonia`, `Sakhal` or `Nasdara`. A map without a
+    /// `[weather.real]` table has the temperatures and the sunrise and sunset of that map's `WorldData`.
+    #[must_use]
+    pub fn map_name(self) -> &'static str {
+        match self {
+            Climate::Temperate => "Livonia",
+            Climate::Cold => "Sakhal",
+            Climate::Dry => "Nasdara",
+        }
+    }
+
     /// The `CfgWorlds` class the world inherits: Livonia's `Enoch`, and the classes of Sakhal and Nasdara
     /// (`docs/formats/terrain-layers.md`).
     #[must_use]

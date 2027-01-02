@@ -62,7 +62,9 @@ With [`[[mods]]`](project-file.md#mods) in the project the build also writes `bu
 and prints it with the chosen mods that nothing is taken from.
 
 Progress goes to standard error, and so do the warnings and one line per OpenStreetMap bridge that says what it was built
-from (`bridge 11:2-3 at (x, y), 9.0 m: panels 3 x 1 at scale 1.00`; the same is in `build/report.json`), and, when the road
+from (`bridge 11:2-3 at (x, y), 9.0 m: panels 3 x 1 at scale 1.00`; the same is in `build/report.json`), one line on
+whose temperatures a map without `[weather.real]` has (*The map has the temperatures of Nasdara; `naves weather fetch`
+fetches the real ones of its place*, see [Weather](weather.md#the-limits)), and, when the road
 planning is on (it is off in this release), one line on it (zones, planned and kept, tight length before and after, largest
 move, legs steeper than drawn; the numbers are in `roads.planning` of `build/report.json`, which says
 `{"enabled": false}` while it is off), and, when the road smoothing is on (it is off in this release), one line on it (chains,

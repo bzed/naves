@@ -13,8 +13,8 @@ use naves_core::project::{Project, ProjectError};
 use naves_core::weather::{
     DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, DailySeries, MIN_VALID_DAYS_PER_MONTH, Monthly,
     NormalsError, RealWeather, SNOW_CM_PER_MM_WATER, WeatherSettings, humidity_baseline,
-    lapse_per_100m, moist_lapse_per_100m, monthly_normals, sun_times, weather_chances,
-    wind_to_vector,
+    lapse_per_100m, moist_lapse_per_100m, monthly_normals, soft_max_temp, sun_times,
+    weather_chances, wind_to_vector,
 };
 
 fn close(a: f64, b: f64) -> bool {
@@ -99,11 +99,13 @@ fn weather_defaults() {
     let p = Project::parse(&format!("{}\n[weather]\n", base())).unwrap();
     let weather = p.weather.as_ref().unwrap();
     assert!(close(weather.min_temp_c, -20.0), "{}", weather.min_temp_c);
-    assert!(close(weather.max_temp_c, 38.0), "{}", weather.max_temp_c);
+    assert!(close(weather.max_temp_c, 30.0), "{}", weather.max_temp_c);
     assert!(weather.real.is_none());
-    // the same values the constants and the default of the section give
+    // the same values the constants and the default of the section give: 30 °C is where a resting player in light
+    // clothes starts to overheat, since the heat comfort of the air alone is (T - 24) / 40 and the first warning
+    // comes at 0.15
     assert!(close(DEFAULT_MIN_TEMP_C, -20.0));
-    assert!(close(DEFAULT_MAX_TEMP_C, 38.0));
+    assert!(close(DEFAULT_MAX_TEMP_C, 30.0));
     let d = WeatherSettings::default();
     assert!(close(d.min_temp_c, DEFAULT_MIN_TEMP_C));
     assert!(close(d.max_temp_c, DEFAULT_MAX_TEMP_C));
@@ -114,6 +116,43 @@ fn weather_defaults() {
 #[test]
 fn a_project_file_without_weather_has_none() {
     assert!(Project::parse(&base()).unwrap().weather.is_none());
+}
+
+/// A hot month comes down towards the limit, softly: it keeps its distance from its neighbours instead of being
+/// clamped onto the limit with every other hot month.
+#[test]
+fn a_temperature_above_the_knee_comes_down_softly() {
+    // the knee is five degrees under the limit; up to it nothing changes, and the cold side is never touched
+    assert!(close(soft_max_temp(-40.0, 30.0), -40.0));
+    assert!(close(soft_max_temp(0.0, 30.0), 0.0));
+    assert!(close(soft_max_temp(25.0, 30.0), 25.0));
+    // a hotter month comes towards the limit without reaching it: Nasdara's mean daily maximum of July is 38.4 °C
+    let july = soft_max_temp(38.4, 30.0);
+    assert!(
+        close(july, 25.0 + 5.0 * (1.0 - (-13.4_f64 / 5.0).exp())),
+        "{july}"
+    );
+    assert!(july > 29.0 && july < 30.0, "{july}");
+    let june = soft_max_temp(34.0, 30.0);
+    assert!(june > 25.0 && july > june, "{june} {july}");
+    // monotone, and never above the limit
+    let mut before = f64::NEG_INFINITY;
+    for temp_c in [
+        -40.0, -5.0, 0.0, 25.0, 25.1, 26.0, 28.0, 30.0, 32.0, 38.4, 45.0, 60.0,
+    ] {
+        let capped = soft_max_temp(temp_c, 30.0);
+        assert!(capped >= before, "{temp_c}");
+        assert!(capped <= 30.0, "{temp_c}: {capped}");
+        before = capped;
+    }
+    // a limit of the project's own counts the same way
+    assert!(close(
+        soft_max_temp(38.4, 25.0),
+        20.0 + 5.0 * (1.0 - (-18.4_f64 / 5.0).exp())
+    ));
+    // a value that is not a number stays one, and no limit means no limit
+    assert!(soft_max_temp(f64::NAN, 30.0).is_nan());
+    assert!(close(soft_max_temp(30.0, f64::NAN), 30.0));
 }
 
 /// Every value out of range is refused with a message that names the field.
