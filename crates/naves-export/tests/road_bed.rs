@@ -312,19 +312,23 @@ fn a_parking_aisle_in_a_lot_is_not_painted_but_a_footway_through_it_is() {
 fn a_paved_footpath_is_paving_where_the_ground_is_a_settlement() {
     // a village from (100, 100) to (300, 300) on grass
     let mut surfaces = grass();
-    surfaces.fill_polygon(&square(100.0, 100.0, 300.0, 300.0), &[], SurfaceClass::Settlement);
+    surfaces.fill_polygon(
+        &square(100.0, 100.0, 300.0, 300.0),
+        &[],
+        SurfaceClass::Settlement,
+    );
     let through = path_on(10, &[(120.0, 150.0), (280.0, 150.0)], Some(Paving::Paved));
     let outside = path_on(11, &[(120.0, 450.0), (280.0, 450.0)], Some(Paving::Paved));
     let gravel = path_on(12, &[(120.0, 250.0), (280.0, 250.0)], Some(Paving::Unpaved));
     let untagged = path_on(13, &[(120.0, 350.0), (280.0, 350.0)], None);
-    let painting = paint_paths_with(
-        &mut surfaces,
-        &[through, outside, gravel, untagged],
-        &[],
-    );
+    let painting = paint_paths_with(&mut surfaces, &[through, outside, gravel, untagged], &[]);
     // in the village a paved footpath is paving, elsewhere it stays brown earth, and so does a footpath that says it is
     // gravel or says nothing
-    assert_eq!(surfaces.at(200.0, 150.0), SurfaceClass::Tarmac, "through the village");
+    assert_eq!(
+        surfaces.at(200.0, 150.0),
+        SurfaceClass::Tarmac,
+        "through the village"
+    );
     assert_eq!(surfaces.at(200.0, 450.0), SurfaceClass::Soil, "outside");
     assert_eq!(surfaces.at(200.0, 250.0), SurfaceClass::Soil, "gravel");
     assert_eq!(surfaces.at(200.0, 350.0), SurfaceClass::Soil, "untagged");

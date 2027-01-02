@@ -367,14 +367,12 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             _ => road(Family::City, true),
         },
         "track" => classify_track(tags, road),
-        "path" | "footway" | "cycleway" | "bridleway" | "steps" => {
-            Some(FeatureKind::Path {
-                width_m: FOOTPATH_M,
-                street: false,
-                trackbed: false,
-                paving: get("surface").and_then(paving),
-            })
-        }
+        "path" | "footway" | "cycleway" | "bridleway" | "steps" => Some(FeatureKind::Path {
+            width_m: FOOTPATH_M,
+            street: false,
+            trackbed: false,
+            paving: get("surface").and_then(paving),
+        }),
         _ => None,
     }
 }

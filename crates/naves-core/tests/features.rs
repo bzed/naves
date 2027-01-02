@@ -301,10 +301,7 @@ fn classification_table() {
             None,
         ),
         // an area is no line: the lot stage makes the paved ground of it
-        (
-            vec![("highway", "pedestrian"), ("area", "yes")],
-            None,
-        ),
+        (vec![("highway", "pedestrian"), ("area", "yes")], None),
         (
             vec![("highway", "path"), ("sac_scale", "hiking")],
             path(1.6),

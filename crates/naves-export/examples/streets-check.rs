@@ -81,10 +81,7 @@ fn main() {
         squares
             .iter()
             .filter(|way| {
-                way.tags
-                    .get("surface")
-                    .and_then(|surface| paving(surface))
-                    == Some(Paving::Paved)
+                way.tags.get("surface").and_then(|surface| paving(surface)) == Some(Paving::Paved)
             })
             .count()
     );

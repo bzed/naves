@@ -475,10 +475,7 @@ pub fn surfaces_with_sources(
                     Paving::Unpaved => SurfaceClass::Grass,
                 };
                 (class, SurfaceSource::Tag)
-            } else if matches!(
-                lot.area.kind,
-                LotKind::PedestrianArea | LotKind::Square
-            ) {
+            } else if matches!(lot.area.kind, LotKind::PedestrianArea | LotKind::Square) {
                 // people walk on it: a place of its own is paved ground, whatever roads serve it
                 (SurfaceClass::Tarmac, SurfaceSource::Kind)
             } else if lot.area.kind == LotKind::CampSite {

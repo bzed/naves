@@ -11342,11 +11342,12 @@ pub fn paint_paths_with(
                     let Some(index) = surfaces.cell_index(col, span.row) else {
                         continue;
                     };
-                    let class = if paved && surfaces.class_of(index) == Some(SurfaceClass::Settlement) {
-                        SurfaceClass::Tarmac
-                    } else {
-                        SurfaceClass::Soil
-                    };
+                    let class =
+                        if paved && surfaces.class_of(index) == Some(SurfaceClass::Settlement) {
+                            SurfaceClass::Tarmac
+                        } else {
+                            SurfaceClass::Soil
+                        };
                     surfaces.set_class(index, class);
                     surfaces.set_edge(index, 0);
                     surfaces.clear_edited(index);
