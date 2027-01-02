@@ -200,6 +200,9 @@ const WORST: usize = 15;
 const CAMP_ALONE_M: f64 = 100.0;
 /// Under this share of the dwellings, in percent, may have houses of three sets and more around them.
 const MIXED_PCT: f64 = 10.0;
+/// Under this share of the buildings with `building:levels`, in percent, may be more than a storey higher: the game has
+/// nothing low enough for them.
+const HIGHER_PCT: f64 = 2.0;
 
 /// Keys of tags, by their start, that say nothing of what a building is.
 const QUIET_TAGS: [&str; 9] = [
@@ -2285,6 +2288,17 @@ fn models(dir: &Path) -> Result<()> {
     print_most_used("before variety", choices.iter().filter_map(|c| c.first));
     print_most_used("after variety", choices.iter().filter_map(|c| c.model));
     print_castles(&data, &frame, sites, &choices);
+    let as_planned: Vec<Stands<'_>> = (sites.iter().zip(&choices))
+        .filter_map(|(site, choice)| {
+            Some(Stands {
+                site,
+                model: choice.model?,
+                at: site.rect.centre,
+            })
+        })
+        .collect();
+    println!("as the plan has them, before they are placed:");
+    print_figures(&look_of(&as_planned));
     println!("examples (site long x short -> model long x short):");
     let mut picks: Vec<usize> = (0..sites.len()).collect();
     picks.sort_by_key(|&i| hash_of(1, &["example", &sites[i].id.object().feature], (0, 0), 0));
@@ -6064,9 +6078,15 @@ fn look_figures(
             })
         })
         .collect();
+    look_of(&all)
+}
+
+/// [`look_figures`] of buildings that stand, or that would where OpenStreetMap has them.
+fn look_of(all: &[Stands<'_>]) -> Vec<Judged> {
     let all: Vec<&Stands<'_>> = all.iter().collect();
     let mut figures = purpose_figures(&all);
     figures.extend(hut_figures(&all));
+    figures.push(storey_figure(&all));
     figures.push(set_figure(&all));
     figures.push(Figure::plain("buildings that stand", all.len().to_string()));
     (figures.into_iter())
@@ -6099,6 +6119,31 @@ fn purpose_figures(all: &[&Stands<'_>]) -> Vec<Figure> {
             other,
         ),
     ]
+}
+
+/// The buildings that are more than a storey higher than their own tag says. A church and a castle are as high as they are,
+/// and a tag that is no number says nothing.
+fn storey_figure(all: &[&Stands<'_>]) -> Figure {
+    let levels =
+        |site: &Site| -> Option<f64> { site.tags.get("building:levels")?.trim().parse().ok() };
+    let tagged: Vec<(f64, &&Stands<'_>)> = (all.iter())
+        .filter(|one| {
+            !matches!(
+                one.model.category,
+                Category::Church | Category::Chapel | Category::Castle | Category::Station
+            )
+        })
+        .filter_map(|one| Some((levels(one.site)?, one)))
+        .collect();
+    let higher = (tagged.iter())
+        .filter(|(levels, one)| f64::from(one.model.storeys) > levels.round().max(1.0) + 1.0)
+        .count();
+    Figure::at_most(
+        "buildings more than a storey higher than building:levels",
+        higher,
+        tagged.len(),
+        HIGHER_PCT,
+    )
 }
 
 /// The huts of the mountains, and the camp houses among other buildings.

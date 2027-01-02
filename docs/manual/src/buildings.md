@@ -57,6 +57,12 @@ shed or a small wooden house. A **hut for hikers** (`tourism=alpine_hut` or `wil
 120 m² and a large wooden house above, never a town house, a shop or a shed. A building is *in the mountains* where the
 ground within 500 m in reality rises or falls by 150 m or more.
 
+**Then the height.** A building gets at most one storey more than its `building:levels` says. Without that tag it gets as
+many as the middle one of the tagged buildings within 200 m in reality has, where there are three at least; else two, or
+three in a town. Halls and barns in a village are at most 9 m high and in a town 12 m (with `building:levels`, 4 m for each
+of those storeys if that is more). Where the game has nothing that low, the lowest is taken. Churches, castles, stations and
+the plant of a works are as high as they are.
+
 **Then the size**: a model fits when its longer and its shorter side are 0.7 to 1.25 times those of the real building.
 Among the models that fit, the size counts most; the storeys that `building:levels` says, a house that can be entered,
 loot in the mission's `mapgroupproto.xml` and a style that suits a farm or a single house count as well. A **landmark** (a church, a chapel, a castle,

@@ -13,6 +13,15 @@
 //! | `industry` | in an industrial area, and in the area of a quarry, a mine, a works or a power station |
 //!
 //! Alone is a building with fewer than four others within 130 m on the map.
+//!
+//! # How high it may be
+//!
+//! A building may have one storey more than its `building:levels`; without the tag as many as the median of the tagged
+//! ones within 200 m in reality, where there are three; else three in a town and two anywhere else. A hall (an
+//! industrial building, a warehouse, a workshop, a barn, a stable, a greenhouse) goes by its height instead: 4 m for
+//! each of those storeys with a tag of its own, else [`HALL_VILLAGE_M`] in a village and [`HALL_TOWN_M`] in a town, and
+//! as high as it is where it stands outside both. A church, a castle, a station and the plant of a works are as high
+//! as they are.
 
 use std::collections::BTreeSet;
 use std::f64::consts::FRAC_1_SQRT_2;
@@ -20,8 +29,10 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use rstar::RTree;
 use rstar::primitives::GeomWithData;
 
-use super::models::is_mountain_hut;
-use super::{BuildingModel, GroupKind, Landuse, PlaceKind, Purpose, Site, Standing, purposes};
+use super::models::{is_mountain_hut, levels};
+use super::{
+    BuildingModel, Category, GroupKind, Landuse, PlaceKind, Purpose, Site, Standing, purposes,
+};
 use crate::flat::Point;
 use crate::heightmap::Heightmap;
 use crate::project::Scale;
@@ -47,6 +58,20 @@ const RING: [Point; 8] = [
     (FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
 ];
 
+/// How far the tagged buildings are looked for whose storeys a building without a tag has, in real metres.
+const STOREYS_M: f64 = 200.0;
+/// So many of them make a median.
+const STOREYS_OF: usize = 3;
+/// The storeys of a building of which nothing is known, in a town and elsewhere.
+const STOREYS_TOWN: u8 = 3;
+const STOREYS_ELSE: u8 = 2;
+/// How high a hall in a village may be. The plain halls of the game are 8.2 to 8.6 m high.
+pub const HALL_VILLAGE_M: f64 = 9.0;
+/// And one in a town.
+pub const HALL_TOWN_M: f64 = 12.0;
+/// What a storey counts of a hall whose storeys a tag says.
+const HALL_STOREY_M: f64 = 4.0;
+
 /// What a model has to be to stand for one building ([`suits`]). The default suits a building nothing is known of: it
 /// takes the models that may stand anywhere and for anything.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -55,9 +80,54 @@ pub struct Suits {
     pub places: BTreeSet<PlaceKind>,
     /// What the building is of the things there are models for.
     pub purposes: BTreeSet<Purpose>,
+    /// The most storeys it may have; without it any number.
+    pub storeys: Option<u8>,
+    /// The most metres of height of a hall; without it any.
+    pub hall_m: Option<f64>,
+}
+
+/// Whether a building of this category is a hall, whose height says more than its storeys.
+pub(super) fn is_hall(category: Category) -> bool {
+    matches!(
+        category,
+        Category::Barn
+            | Category::Stable
+            | Category::Greenhouse
+            | Category::Workshop
+            | Category::Warehouse
+            | Category::Industrial
+    )
+}
+
+/// Whether `other` is no higher than `first`, which the building has, or than every building may be.
+pub(super) fn no_higher(first: &BuildingModel, other: &BuildingModel) -> bool {
+    Suits {
+        storeys: Some(first.storeys.max(STOREYS_ELSE)),
+        hall_m: Some(first.shape.height.max(HALL_VILLAGE_M)),
+        ..Suits::default()
+    }
+    .low_enough(other)
 }
 
 impl Suits {
+    /// Whether `model` is no higher than the building may be (see the [module](self)).
+    #[must_use]
+    pub fn low_enough(&self, model: &BuildingModel) -> bool {
+        match model.category {
+            Category::Church
+            | Category::Chapel
+            | Category::Castle
+            | Category::Palace
+            | Category::Station
+            | Category::Special => true,
+            // the plant of a works is as high as it is
+            hall if is_hall(hall) => {
+                model.purpose.is_some() || self.hall_m.is_none_or(|most| model.shape.height <= most)
+            }
+            _ => self.storeys.is_none_or(|most| model.storeys <= most),
+        }
+    }
+
     /// Whether `model` may stand for the building at all: a model made for one thing only where the building is that,
     /// and one with places only in one of them.
     #[must_use]
@@ -109,6 +179,53 @@ pub(super) fn is_of_a_works(purposes: &BTreeSet<Purpose>) -> bool {
     })
 }
 
+/// How many storeys the buildings around each site have, for those without a tag of their own.
+struct Around {
+    /// The tagged buildings with their storeys.
+    tagged: RTree<GeomWithData<[f64; 2], u8>>,
+    /// How far they are looked for, in map metres.
+    reach: f64,
+}
+
+impl Around {
+    fn new(sites: &[Site], scale: &Scale) -> Around {
+        let tagged = (sites.iter())
+            .filter_map(|site| {
+                let centre = [site.rect.centre.0, site.rect.centre.1];
+                Some(GeomWithData::new(centre, levels(site)?))
+            })
+            .collect();
+        Around {
+            tagged: RTree::bulk_load(tagged),
+            reach: STOREYS_M * scale.horizontal,
+        }
+    }
+
+    /// The median of the tagged buildings around `at`, the lower one of two, if there are enough.
+    fn median(&self, at: [f64; 2]) -> Option<u8> {
+        let mut near: Vec<u8> = (self.tagged)
+            .locate_within_distance(at, self.reach * self.reach)
+            .map(|one| one.data)
+            .collect();
+        near.sort_unstable();
+        (near.len() >= STOREYS_OF)
+            .then(|| near.get((near.len() - 1) / 2).copied())
+            .flatten()
+    }
+}
+
+/// The most metres of a hall with this tag in a group of this kind.
+fn hall_m(own: Option<u8>, group: GroupKind) -> Option<f64> {
+    let of_its_place = match group {
+        GroupKind::Town => HALL_TOWN_M,
+        GroupKind::Village => HALL_VILLAGE_M,
+        GroupKind::Farm | GroupKind::Single => return None,
+    };
+    Some(own.map_or(of_its_place, |levels| {
+        HALL_VILLAGE_M.max(HALL_STOREY_M * (f64::from(levels) + 1.0))
+    }))
+}
+
 /// What suits every building of `input`, in the order of its sites.
 #[must_use]
 pub fn suits(input: &SuitsInput<'_>) -> Vec<Suits> {
@@ -118,6 +235,7 @@ pub fn suits(input: &SuitsInput<'_>) -> Vec<Suits> {
             .map(|site| GeomWithData::new(centre(site), ()))
             .collect(),
     );
+    let around = Around::new(input.sites, input.scale);
     (input.sites.iter().enumerate())
         .map(|(i, site)| {
             let group = input.standing.get(i).map_or(GroupKind::Single, |s| s.group);
@@ -151,7 +269,21 @@ pub fn suits(input: &SuitsInput<'_>) -> Vec<Suits> {
                     places.insert(PlaceKind::Mountain);
                 }
             }
-            Suits { places, purposes }
+            let own = levels(site);
+            let storeys = own
+                .map(|levels| levels.saturating_add(1))
+                .or_else(|| around.median(centre(site)))
+                .unwrap_or(if group == GroupKind::Town {
+                    STOREYS_TOWN
+                } else {
+                    STOREYS_ELSE
+                });
+            Suits {
+                places,
+                purposes,
+                storeys: Some(storeys),
+                hall_m: hall_m(own, group),
+            }
         })
         .collect()
 }

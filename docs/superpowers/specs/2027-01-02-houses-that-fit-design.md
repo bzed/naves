@@ -46,8 +46,11 @@ building whose tags name that purpose, never to fill a gap).
 6. Stations standing in OpenStreetMap as buildings get `rail_station_big` or `_small` by size (a building out of use too).
    The two are the only models of the railway's folders in the catalogue, because our tags name them.
 7. **Storeys are a limit.** At most one more than `building:levels`; without it the median of the tagged buildings within
-   200 m (three at least), else two in a village and three in a town. Height limits for halls without such tags: 8 m in a
-   village, 12 m in a town.
+   200 m (three at least), else two in a village (a farm, a single) and three in a town. The median and the two numbers are
+   the limit themselves, only a tag of its own gets one more. Height limits for halls and barns without such tags: 9 m in a
+   village, 12 m in a town, none on a farm or alone; with a tag 4 m a storey. Nine and not eight, because the plain halls and
+   cowsheds of the game are 8.2 to 8.6 m high and one barn alone is lower. Where nothing is low enough the lowest is taken.
+   What stands in for a model later is no higher than that, or than two storeys and 9 m.
 8. A large lone building without a use is a barn only within 100 m of farmland or a farmyard, else a large house.
 9. Large models on a slope cost by the fall of the ground under them, so that a smaller one wins.
 10. Climate: in `dry` the flat-roofed Nasdara houses (set D) and plain plastered ones (set C only where D has no size);

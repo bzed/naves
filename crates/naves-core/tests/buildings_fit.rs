@@ -550,3 +550,155 @@ fn variety_brings_no_model_that_does_not_suit() {
     };
     assert_eq!(of(&[Suits::default(), police]), ["a", "police"]);
 }
+
+// --- how high it may be (part 1, point 7)
+
+fn with_levels(n: i64, at: (f64, f64), levels: &str) -> Site {
+    let tags = [("building", "house"), ("building:levels", levels)];
+    site(n, at, 10.0, 8.0, &tags)
+}
+
+#[test]
+fn a_building_has_at_most_one_storey_more_than_its_tag_says() {
+    for (levels, most) in [("1", 2), ("2", 3), ("2.5", 4), ("7", 8)] {
+        let sites = [with_levels(1, (0.0, 0.0), levels)];
+        let found = suiting(&sites, GroupKind::Village, None);
+        assert_eq!(found[0].storeys, Some(most), "{levels}");
+    }
+}
+
+#[test]
+fn without_a_tag_the_storeys_are_those_around_it_or_of_its_place() {
+    // the map is 1:2, so 200 m in reality are 100 m
+    let mut sites = vec![site(1, (0.0, 0.0), 10.0, 8.0, HUT)];
+    let of = |sites: &[Site], group| suiting(sites, group, None)[0].storeys;
+    for (group, most) in [
+        (GroupKind::Town, 3),
+        (GroupKind::Village, 2),
+        (GroupKind::Farm, 2),
+        (GroupKind::Single, 2),
+    ] {
+        assert_eq!(of(&sites, group), Some(most), "{group:?}");
+    }
+    sites.push(with_levels(2, (30.0, 0.0), "4"));
+    sites.push(with_levels(3, (60.0, 0.0), "1"));
+    sites.push(with_levels(4, (110.0, 0.0), "5"));
+    assert_eq!(
+        of(&sites, GroupKind::Village),
+        Some(2),
+        "two near ones are too few"
+    );
+    sites.push(with_levels(5, (0.0, 90.0), "5"));
+    assert_eq!(
+        of(&sites, GroupKind::Village),
+        Some(4),
+        "the median of 1, 4 and 5"
+    );
+}
+
+#[test]
+fn the_model_keeps_to_the_storeys_as_long_as_one_does() {
+    let high = |path, sides: (f64, f64), storeys| BuildingModel {
+        storeys,
+        ..model(path, Category::House, sides.0, sides.1)
+    };
+    let models = [
+        high("four", (12.0, 10.0), 4),
+        high("three", (10.0, 9.0), 3),
+        high("two", (8.5, 7.0), 2),
+    ];
+    let one = site(1, (0.0, 0.0), 12.0, 10.0, &[("building", "house")]);
+    let of = |storeys, models: &[BuildingModel]| {
+        let suits = Suits {
+            storeys,
+            ..Suits::default()
+        };
+        let at = main_in(GroupKind::Village);
+        gets(models, &one, Category::House, at, &suits).map(str::to_string)
+    };
+    assert_eq!(of(None, &models).as_deref(), Some("four"));
+    assert_eq!(of(Some(3), &models).as_deref(), Some("three"));
+    assert_eq!(of(Some(2), &models).as_deref(), Some("two"));
+    // none is low enough: the lowest there is, whatever its size
+    assert_eq!(of(Some(1), &models).as_deref(), Some("two"));
+    assert_eq!(of(Some(1), &models[..2]).as_deref(), Some("three"));
+}
+
+#[test]
+fn halls_keep_to_the_height_of_their_place_and_churches_to_none() {
+    let high = |path, category, height| {
+        let mut one = model(path, category, 20.0, 15.0);
+        one.shape.height = height;
+        one
+    };
+    let models = [
+        high("tall_hall", Category::Industrial, 15.0),
+        high("hall", Category::Industrial, 11.0),
+        high("low_hall", Category::Industrial, 8.0),
+        BuildingModel {
+            storeys: 6,
+            ..high("church", Category::Church, 40.0)
+        },
+    ];
+    let plain = site(1, (0.0, 0.0), 20.0, 15.0, &[("building", "industrial")]);
+    let of = |category, site: &Site, group| {
+        let suits = &suiting(std::slice::from_ref(site), group, None)[0];
+        gets(&models, site, category, main_in(group), suits)
+    };
+    let hall = Category::Industrial;
+    assert_eq!(of(hall, &plain, GroupKind::Village), Some("low_hall"));
+    let in_town = suiting(std::slice::from_ref(&plain), GroupKind::Town, None);
+    assert!(!in_town[0].low_enough(&models[0]));
+    assert!(in_town[0].low_enough(&models[1]));
+    let tagged = with_levels(1, (0.0, 0.0), "3");
+    let in_village = suiting(std::slice::from_ref(&tagged), GroupKind::Village, None);
+    assert!(
+        in_village[0].low_enough(&models[0]),
+        "three storeys are as high"
+    );
+    assert_eq!(
+        of(Category::Church, &plain, GroupKind::Village),
+        Some("church")
+    );
+}
+
+#[test]
+fn what_stands_in_or_varies_is_not_higher() {
+    let first = BuildingModel {
+        storeys: 2,
+        ..model("first", Category::House, 20.0, 15.0)
+    };
+    let models = [
+        first.clone(),
+        BuildingModel {
+            storeys: 5,
+            ..model("block", Category::House, 16.0, 12.0)
+        },
+        BuildingModel {
+            storeys: 5,
+            ..model("tower", Category::House, 20.0, 15.0)
+        },
+        model("small", Category::House, 13.0, 9.0),
+    ];
+    let set = ModelSet::new(&models);
+    let wall = site(1, (0.0, 0.0), 20.0, 15.0, &[]).rect;
+    let found: Vec<&str> = (stand_ins(&first, &wall, false, &set).iter())
+        .map(|m| m.path.as_str())
+        .collect();
+    assert_eq!(found, ["small"]);
+    let sites = [
+        site(1, (0.0, 0.0), 20.0, 15.0, HUT),
+        site(2, (20.0, 0.0), 20.0, 15.0, HUT),
+    ];
+    let suits = suiting(&sites, GroupKind::Village, None);
+    let varied = vary(
+        &[(0, &models[0]), (1, &models[0])],
+        &sites,
+        &[main_in(GroupKind::Village); 2],
+        &suits,
+        &set,
+        0,
+        &mut |_, _, _| true,
+    );
+    assert_eq!(varied[1].path, "first");
+}

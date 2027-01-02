@@ -203,6 +203,7 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
    A school and a hospital (a clinic) are the exception (ruling of 2026-12-29): a landmark of theirs takes a model whose outline covers at most
    **2.0 times** its real ground, of its own category under that limit first and else of the neighbouring categories chosen as for an ordinary
    building, with the houses beside them, and only when none has one is it chosen as before; it stays a landmark either way.
+   Before the size comes the height (2027-01-02, part 1, point 7): of the models of the category only those that are low enough, or the lowest.
 4. **Score** among the fitting: size match, storeys against `building:levels`, can be entered, has loot, the weight of the tag file.
 5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
