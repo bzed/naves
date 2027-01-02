@@ -338,6 +338,29 @@ fn a_paved_footpath_is_paving_where_the_ground_is_a_settlement() {
 }
 
 #[test]
+fn paved_footpaths_that_cross_and_one_over_a_paved_place_stay_paving() {
+    let mut surfaces = grass();
+    surfaces.fill_polygon(
+        &square(100.0, 100.0, 300.0, 300.0),
+        &[],
+        SurfaceClass::Settlement,
+    );
+    // a square with tarmac in the open country
+    surfaces.fill_polygon(
+        &square(100.0, 400.0, 300.0, 500.0),
+        &[],
+        SurfaceClass::Tarmac,
+    );
+    let along = path_on(10, &[(120.0, 150.0), (280.0, 150.0)], Some(Paving::Paved));
+    let across = path_on(11, &[(200.0, 110.0), (200.0, 190.0)], Some(Paving::Paved));
+    let over = path_on(12, &[(120.0, 450.0), (280.0, 450.0)], Some(Paving::Paved));
+    let painting = paint_paths_with(&mut surfaces, &[along, across, over], &[]);
+    assert_eq!(surfaces.at(200.0, 150.0), SurfaceClass::Tarmac, "crossing");
+    assert_eq!(surfaces.at(200.0, 450.0), SurfaceClass::Tarmac, "the place");
+    assert_eq!((painting.paved_m, painting.earth_m), (400.0, 0.0));
+}
+
+#[test]
 fn paths_are_painted_as_before_without_lots() {
     let aisle = path(10, &[(120.0, 150.0), (280.0, 150.0)], true);
     let mut surfaces = grass();

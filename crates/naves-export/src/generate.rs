@@ -11307,8 +11307,8 @@ pub struct PathPaving {
 /// with a decision): pass no lot that is excluded. Paint the lots first.
 ///
 /// A path whose own `surface` tag says paved is painted with [`SurfaceClass::Tarmac`] where the ground under it is a
-/// settlement ([`SurfaceClass::Settlement`]: a village, a farmyard, an industrial area) and with brown earth everywhere
-/// else, so that a paved footpath or cycleway through a town stays paving there. A tile has four material slots, so a
+/// settlement ([`SurfaceClass::Settlement`]: a village, a farmyard, an industrial area) or paved already, and with brown
+/// earth everywhere else, so that a paved footpath or cycleway through a town stays paving there. A tile has four material slots, so a
 /// tile whose palette has no room for tarmac draws those cells as soil whatever is painted here; the ground report
 /// counts it ([`SurfaceClass::Tarmac`] merged into its nearest class) and the figures of [`PathPaving`] say how much of
 /// the line this rule reached.
@@ -11342,12 +11342,11 @@ pub fn paint_paths_with(
                     let Some(index) = surfaces.cell_index(col, span.row) else {
                         continue;
                     };
-                    let class =
-                        if paved && surfaces.class_of(index) == Some(SurfaceClass::Settlement) {
-                            SurfaceClass::Tarmac
-                        } else {
-                            SurfaceClass::Soil
-                        };
+                    let class = if paved && surfaces.class_of(index).is_some_and(takes_paving) {
+                        SurfaceClass::Tarmac
+                    } else {
+                        SurfaceClass::Soil
+                    };
                     surfaces.set_class(index, class);
                     surfaces.set_edge(index, 0);
                     surfaces.clear_edited(index);
@@ -11358,7 +11357,13 @@ pub fn paint_paths_with(
     painting
 }
 
-/// How much of `line` lies over a cell of a settlement and how much over any other ground, in metres: the line sampled
+/// Whether a paved path is paving on ground of `class`: in a settlement, and where the ground is paved already (another
+/// paved path that crosses it, a paved lot).
+fn takes_paving(class: SurfaceClass) -> bool {
+    matches!(class, SurfaceClass::Settlement | SurfaceClass::Tarmac)
+}
+
+/// How much of `line` lies over a cell that [takes paving](takes_paving) and how much over any other ground, in metres: the line sampled
 /// every half cell. A sample is where the middle of a step lies.
 fn settlement_length(surfaces: &SurfaceGrid, line: &[(f64, f64)], cell: f64) -> (f64, f64) {
     let step = (cell / 2.0).max(0.5);
@@ -11379,7 +11384,7 @@ fn settlement_length(surfaces: &SurfaceGrid, line: &[(f64, f64)], cell: f64) -> 
                 from.0 + (to.0 - from.0) * share,
                 from.1 + (to.1 - from.1) * share,
             );
-            if surfaces.at(at.0, at.1) == SurfaceClass::Settlement {
+            if takes_paving(surfaces.at(at.0, at.1)) {
                 over += piece;
             } else {
                 rest += piece;
