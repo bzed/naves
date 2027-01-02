@@ -986,7 +986,8 @@ there, the build reports `road_conflict` ("A road meets ground you shaped by han
 it reports the same rule for the lot ("A lot meets ground you shaped by hand ...").
 
 **Lots.** A closed way whose tags make a lot (`amenity=parking`, `amenity=tourist_bus_parking`, `highway=rest_area`,
-`tourism=camp_site`, `tourism=caravan_site`) is a lot, not a road: `add` draws a car park or camp site, `modify`
+`tourism=camp_site`, `tourism=caravan_site`, and the places where people walk: `highway=pedestrian` tagged `area=yes`
+and `place=square` with a paved `surface`) is a lot, not a road: `add` draws a car park or camp site, `modify`
 replaces the outline of the lot with that way id, `delete` removes it. Give the way a node edit for **every node** of
 its outline (a lot's corners are not stored as nodes, so the build cannot find them elsewhere); a node without a
 position leaves the way out and the build reports `edit_broken`. A `modify` whose tags are no lot any more removes the

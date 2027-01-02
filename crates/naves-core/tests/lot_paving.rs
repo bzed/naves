@@ -140,6 +140,32 @@ fn big(id: &str) -> Assessed {
 }
 
 #[test]
+fn a_pedestrian_area_and_a_square_are_paved_by_themselves() {
+    let area = lot(
+        "osm/way/1",
+        LotKind::PedestrianArea,
+        square(0.0, 0.0, 600.0, 600.0),
+        None,
+    );
+    // no tag, no road: people walk there, so it is paved ground
+    let decided = decide(&[area.clone()], &[]);
+    assert_eq!(class_of(&decided, "osm/way/1"), Some(PAVED));
+    let square = lot(
+        "osm/way/2",
+        LotKind::Square,
+        square(0.0, 0.0, 600.0, 600.0),
+        None,
+    );
+    let decided = decide(&[square], &[]);
+    assert_eq!(class_of(&decided, "osm/way/2"), Some(PAVED));
+    // their own tag still wins, as it does for a car park
+    let mut gravel = area;
+    gravel.area.surface_tag = Some(Paving::Unpaved);
+    let decided = decide(&[gravel], &[]);
+    assert_eq!(class_of(&decided, "osm/way/1"), Some(GRASS));
+}
+
+#[test]
 fn the_lots_tag_wins_over_its_roads() {
     let tagged = lot(
         "osm/way/1",

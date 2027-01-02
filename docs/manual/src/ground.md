@@ -18,7 +18,8 @@ The first source that has an answer decides a cell:
 1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). Where
    the water is built, all ground that water stands over (rivers, streams, lakes) is rock instead, because no plants
    grow on that material; what you paint there wins.
-2. **Paved lots**: a car park or a camp site with a paved surface.
+2. **Paved lots**: a car park or a camp site with a paved surface, and a pedestrian area or a paved square, which are
+   paved places.
 3. **OpenStreetMap ground areas**: everything else OpenStreetMap draws — meadows, grass, scrub, farmland, orchards,
    forests, snow and ice, sand and beaches, rock faces, and settlements. Where areas overlap, the **smallest** one
    decides: a scrub patch drawn inside a forest, a park drawn inside a village, or a forest inside a training area is
@@ -44,7 +45,8 @@ decided before the land cover, and the snow line reaches only its rock: a ridge 
 | Class | Comes from |
 |---|---|
 | water bed | OpenStreetMap `natural=water`, `landuse=reservoir`; WorldCover water |
-| tarmac | a lot whose own OpenStreetMap `surface` tag says paved (a car park, camp site or rest area) |
+| tarmac | a lot whose own OpenStreetMap `surface` tag says paved (a car park, camp site or rest area), and a
+pedestrian area or a paved square |
 | snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; OpenStreetMap rock areas and WorldCover bare ground, grassland and moss above the snow line; ground above the snow line that no source covers |
 | sand | OpenStreetMap `natural=sand`, `beach`, `desert`; WorldCover bare ground in a `dry` climate |
 | rock | OpenStreetMap `natural=bare_rock`, `scree`, `shingle`, `landuse=quarry`; WorldCover bare ground and moss outside a `dry` climate; a slope above 35° or ground above the grass line |
@@ -58,9 +60,11 @@ decided before the land cover, and the snow line reaches only its rock: a ridge 
 | settlement | OpenStreetMap `landuse=residential`, `retail`, `commercial`, `industrial`, `farmyard`, `military`; WorldCover built-up land. It is drawn as soil: the buildings come from the game's models and put no surface of their own on the ground, with the [building stage](buildings.md) on and off |
 | grass (fallback) | ground below the grass line that no source covers |
 
-A lot is painted tarmac only where **its own** `surface` tag says paved. Where only the roads inside it, the access
+A lot is painted tarmac only where **its own** `surface` tag says paved, or where it is a paved place by what it is: a
+pedestrian area and a square that passed as paved ground. Where only the roads inside it, the access
 road it keeps or a street beside it made the lot paved, it is painted **soil**: those tags describe the road, not the
-lot, and a gravel car park beside an asphalt street is the usual case. A lot that no road serves is grass.
+lot, and a gravel car park beside an asphalt street is the usual case. A lot that no road serves is grass, and so is a
+pedestrian area whose own tag says `surface=grass`.
 
 ## Slots on a tile
 

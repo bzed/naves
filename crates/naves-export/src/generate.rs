@@ -11181,8 +11181,9 @@ pub(crate) fn narrow(v: f64) -> f32 {
     narrowed
 }
 
-/// The classes the lots are painted with, from the decided ones: a lot keeps [`SurfaceClass::Tarmac`] only where its
-/// own OpenStreetMap `surface` tag says paved ([`SurfaceSource::Tag`]). A lot that only the roads that serve it or a
+/// The classes the lots are painted with, from the decided ones: a lot keeps [`SurfaceClass::Tarmac`] where its own
+/// OpenStreetMap `surface` tag says paved ([`SurfaceSource::Tag`]) and where it is a pedestrian area or a square
+/// ([`SurfaceSource::Kind`]: a place people walk on is paved ground). A lot that only the roads that serve it or a
 /// street beside it made paved is painted [`SurfaceClass::Soil`]: those tags say something about the road, not about
 /// the lot, and a car park of gravel or grass beside an asphalt street is the usual case. Every other class stays as
 /// decided, and the order and the ids stay as they are.
@@ -11199,9 +11200,12 @@ pub fn lot_classes(report: &LotReport) -> Vec<(String, SurfaceClass)> {
         .iter()
         .enumerate()
         .map(|(index, (id, class))| {
-            let paved_by_its_tag = report.sources.get(index).copied() == Some(SurfaceSource::Tag);
+            let paved_by_itself = matches!(
+                report.sources.get(index).copied(),
+                Some(SurfaceSource::Tag | SurfaceSource::Kind)
+            );
             let painted = match class {
-                SurfaceClass::Tarmac if !paved_by_its_tag => SurfaceClass::Soil,
+                SurfaceClass::Tarmac if !paved_by_itself => SurfaceClass::Soil,
                 decided => *decided,
             };
             (id.clone(), painted)
