@@ -50,6 +50,7 @@ fn plan_of(
         dropped,
         roles,
         categories,
+        suits: Vec::new(),
         feet: vec![None; sites.len()],
         side_len_m: BTreeMap::new(),
         raised: 0,
@@ -959,38 +960,47 @@ fn a_building_without_a_model_says_what_is_missing() {
 }
 
 #[test]
-fn a_station_is_not_built_yet_and_a_ruin_gets_no_model_at_all() {
-    // neither is the install missing a model: the game has stations, and a ruin that was no castle is given none on
-    // purpose (design 6.2), so neither is a finding of its category, and both say what is true instead
-    for (category, words) in [
-        (
-            Category::Station,
-            "stations are not built yet, their ground is kept free for the railway",
-        ),
-        (Category::Special, "a ruin that was no castle gets no model"),
-    ] {
-        let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
-        let plan = plan_of(
-            &sites,
-            vec![Role::Landmark],
-            vec![Some(category)],
-            vec![(BuildingId::Way(7), DropReason::NoModel)],
-        );
-        let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
-        let told_of_it = of_rule(&found, Rule::LandmarkDropped);
-        assert_eq!(told_of_it.len(), 1, "{category:?}: {found:?}");
-        let message = &told_of_it[0].message;
-        assert!(message.contains(words), "{category:?}: {message}");
-        assert!(
-            !message.contains("in the install"),
-            "{category:?}: {message}"
-        );
-        // the report keeps them as `no_model`, the findings do not name their category
-        assert!(
-            of_rule(&found, Rule::BuildingCategoryWithoutModel).is_empty(),
-            "{category:?}: {found:?}"
-        );
-    }
+fn a_ruin_gets_no_model_at_all() {
+    // the install is not missing a model: a ruin that was no castle is given none on purpose (design 6.2), so it is no
+    // finding of its category and says what is true instead
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Landmark],
+        vec![Some(Category::Special)],
+        vec![(BuildingId::Way(7), DropReason::NoModel)],
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+    let told_of_it = of_rule(&found, Rule::LandmarkDropped);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(
+        message.contains("a ruin that was no castle gets no model"),
+        "{message}"
+    );
+    assert!(!message.contains("in the install"), "{message}");
+    // the report keeps it as `no_model`, the findings do not name its category
+    assert!(
+        of_rule(&found, Rule::BuildingCategoryWithoutModel).is_empty(),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_station_without_a_model_is_missing_one_like_any_other() {
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Landmark],
+        vec![Some(Category::Station)],
+        vec![(BuildingId::Way(7), DropReason::NoModel)],
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+    assert_eq!(
+        of_rule(&found, Rule::BuildingCategoryWithoutModel).len(),
+        1,
+        "{found:?}"
+    );
 }
 
 // --- building_model_missing

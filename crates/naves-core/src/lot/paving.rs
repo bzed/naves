@@ -6,24 +6,26 @@
 //! For every lot that is not excluded, in the order of the ids ([`surfaces`]):
 //!
 //! 1. A paved or unpaved `surface` tag on the lot itself wins ([`LotArea::surface_tag`]).
-//! 2. A camp site (`tourism=camp_site`) is grass, unless its own tag says paved (the controller's ruling of 2026-11-21,
+//! 2. A pedestrian area or a square ([`LotKind::PedestrianArea`], [`LotKind::Square`]) is paved: people walk on it, and
+//!    that is what it is drawn for. Its own tag still wins (rule 1), so a place tagged `surface=grass` stays grass.
+//! 3. A camp site (`tourism=camp_site`) is grass, unless its own tag says paved (the controller's ruling of 2026-11-21,
 //!    reported to the maintainer as reversible: a camp site is meadow with pitches, and a paved car park inside it is a
 //!    lot of its own).
-//! 3. Any other lot (car park, coach parking, rest area, caravan site) is decided by the roads that serve it. These are
+//! 4. Any other lot (car park, coach parking, rest area, caravan site) is decided by the roads that serve it. These are
 //!    the stretches the lot step removed from inside it ([`CleanReport::lot_roads`]), the part inside it of the
 //!    access roads it cut ([`CleanReport::lot_access`]) and the roads that stay over it as through roads
 //!    ([`CleanReport::lot_through`], to the smallest lot that holds their middle), each metre counted by its way's `surface` tag, and by its
 //!    family where the way has none or an unknown one (`Asf1`, `Asf2`, `Asf3` and `City` paved, `Grav` and `Mud` grass).
 //!    Paved if the paved metres are at least the grass metres, a tie goes to paved.
-//! 4. A lot without roads of its own that is in a group (lots that touch, [`crate::netclean::lot::groups`]) takes the
+//! 5. A lot without roads of its own that is in a group (lots that touch, [`crate::netclean::lot::groups`]) takes the
 //!    decision of the group: the roads of all its members, pooled.
-//! 5. A lot still without roads takes the roads whose earthwork touches it: every stretch of the graph before the lot
+//! 6. A lot still without roads takes the roads whose earthwork touches it: every stretch of the graph before the lot
 //!    step, except those removed in a lot, bridges and tunnels, counted by the metres that lie in the lot or within
 //!    `core_reach_m(half the family's width, cell) + cell` of its edge (the width of the `City` family for a town
 //!    street made small). When no member of a group has roads of its own
 //!    the streets beside *all* its members are pooled (each metre once) and every member gets the same class, so two
 //!    touching car parks never differ for that reason; a member with a tag of its own still follows its tag.
-//! 6. Nothing at all: grass. So is a lot with a ring, an outer ring or a hole, that has a point which is not a finite
+//! 7. Nothing at all: grass. So is a lot with a ring, an outer ring or a hole, that has a point which is not a finite
 //!    number.
 //!
 //! The metres inside a lot are those of the road's ways, not the stretch's average, when the road features are given
@@ -379,10 +381,13 @@ pub enum SurfaceSource {
     Street,
     /// No road at all: grass, and a camp site whose own tag does not make it paved (see the module).
     Unserved,
+    /// The kind of lot itself: a pedestrian area or a square is paved ground ([`LotKind::PedestrianArea`],
+    /// [`LotKind::Square`]).
+    Kind,
 }
 
 impl SurfaceSource {
-    /// `tag`, `roads`, `street` or `none`.
+    /// `tag`, `kind`, `roads`, `street` or `none`.
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
@@ -390,6 +395,7 @@ impl SurfaceSource {
             SurfaceSource::Roads => "roads",
             SurfaceSource::Street => "street",
             SurfaceSource::Unserved => "none",
+            SurfaceSource::Kind => "kind",
         }
     }
 }
@@ -469,6 +475,9 @@ pub fn surfaces_with_sources(
                     Paving::Unpaved => SurfaceClass::Grass,
                 };
                 (class, SurfaceSource::Tag)
+            } else if matches!(lot.area.kind, LotKind::PedestrianArea | LotKind::Square) {
+                // people walk on it: a place of its own is paved ground, whatever roads serve it
+                (SurfaceClass::Tarmac, SurfaceSource::Kind)
             } else if lot.area.kind == LotKind::CampSite {
                 (SurfaceClass::Grass, SurfaceSource::Unserved)
             } else if let Some(tally) = own.get(id).filter(|t| !t.is_empty()) {

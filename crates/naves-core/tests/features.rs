@@ -109,6 +109,7 @@ fn path(width_m: f64) -> Option<FeatureKind> {
         width_m,
         street: false,
         trackbed: false,
+        paving: None,
     })
 }
 
@@ -122,6 +123,7 @@ fn street(width_m: f64) -> Option<FeatureKind> {
         width_m,
         street: true,
         trackbed: false,
+        paving: None,
     })
 }
 
@@ -272,7 +274,34 @@ fn classification_table() {
         (vec![("highway", "cycleway")], path(1.6)),
         (vec![("highway", "bridleway")], path(1.6)),
         (vec![("highway", "steps")], path(1.6)),
-        (vec![("highway", "pedestrian")], path(1.6)),
+        // a pedestrian line is a street, built as a residential one is
+        (vec![("highway", "pedestrian")], road(Family::City, true)),
+        (
+            vec![("highway", "pedestrian"), ("surface", "paving_stones")],
+            road_on(Family::City, true, Paved),
+        ),
+        (
+            vec![("highway", "pedestrian"), ("surface", "gravel")],
+            road_on(Family::City, true, Unpaved),
+        ),
+        // a hiking grade does nothing to a street (#135), and the harder ones leave no trace as anywhere
+        (
+            vec![("highway", "pedestrian"), ("sac_scale", "hiking")],
+            road(Family::City, true),
+        ),
+        (
+            vec![
+                ("highway", "pedestrian"),
+                ("sac_scale", "demanding_mountain_hiking"),
+            ],
+            path(1.0),
+        ),
+        (
+            vec![("highway", "pedestrian"), ("trail_visibility", "bad")],
+            None,
+        ),
+        // an area is no line: the lot stage makes the paved ground of it
+        (vec![("highway", "pedestrian"), ("area", "yes")], None),
         (
             vec![("highway", "path"), ("sac_scale", "hiking")],
             path(1.6),
@@ -1654,6 +1683,7 @@ fn an_abandoned_line_is_a_trackbed_and_a_path() {
             width_m,
             street: false,
             trackbed: true,
+            paving: None,
         } if near(width_m, 3.0)
     ));
 }

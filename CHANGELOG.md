@@ -29,6 +29,25 @@ All notable changes to this project are documented here. The format follows
 - **Cliffs are rock**: forest floor, grass, meadow and scrub turn to rock above a slope of 40 to 50 degrees (the limit
   wanders from place to place). The trees of a steep forest stand on that rock. `report.json` counts the cells
   (`cliff_cells`).
+- **A paved footpath through a village or a town is pavement, not brown earth**: a `path`, `footway`, `cycleway` or any
+  other painted line whose own `surface` tag says paved (`asphalt`, `paved`, `concrete`, paving stones, sett,
+  cobblestone and their variants) is painted with the settlement's tarmac where it runs over a settlement or over
+  ground that is tarmac already, and stays brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
+  `build/report.json`; where a terrain tile has no material slot left for tarmac the cells are drawn as soil, which
+  `ground.merged` counts.
+- **A place where people walk is paved ground**: a `highway=pedestrian` tagged `area=yes` or drawn as a
+  multipolygon, and a `place=square` whose own `surface` says paved, are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
+  roads inside them removed and access roads cut, with the same limits of size and slope. Their own `surface` tag still
+  decides (a place tagged `surface=grass` stays grass), and a square of gravel or grass is no lot at all. Nothing of a
+  car park is put on them: no parking bays, no parking tag. `roads.lots` in `build/report.json` counts them as
+  `pedestrian_area` and `square`, and the build's lot line names them.
+- **A `highway=pedestrian` line is built as a street**: a lane where only people walk, a marketplace or a shopping
+  street gets road pieces like a `residential` street, with the same joins, findings and house fronts beside it, where
+  it was a 1.6 m painted path before. Its `surface` tag decides the paving of the road and nothing else, and a hiking
+  grade or a bad `trail_visibility` counts as it does for any road. A pedestrian way tagged `area=yes` is no line but
+  paved ground, which the lot stage shapes like a car park (see below). **Every map's roads change with the next
+  build** where its OpenStreetMap data has pedestrian lines; the build finds more road to lay, and `roads.km_by_family`
+  counts it under `city`.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.
@@ -77,7 +96,12 @@ All notable changes to this project are documented here. The format follows
   limit, and `build/report.json` has a section `buildings` with the numbers, the buildings that do not stand and the ids
   to ask for them back ([Buildings](docs/manual/src/buildings.md)). A building is edited in the editor like a pole:
   picked by its outline, moved, turned, replaced, deleted and reset, with a palace of several models picked, edited and
-  outlined as one building.
+  outlined as one building. A model made for one thing (a petrol station, a police station, a mine) stands only for that,
+  the cabins of a holiday camp only where a building is alone in the forest or the mountains, a hut for hikers is a cabin
+  or a large wooden house, and a railway station gets the game's own. No building is more than a storey higher than
+  OpenStreetMap says, or than the buildings around it, and on a slope a smaller house is taken.
+  A dry map has the flat-roofed houses of Nasdara. The houses of a village and of each part of a town are of one family
+  (wood, paint or red roofs, as OpenStreetMap says where it does), with some of brick and plaster among them.
 
 - **The editor lists the buildings a build did not place**, on the Objects level under **Buildings not placed**,
   grouped by why they do not stand (*No room*, *Ground too steep*, *No model of this kind*, *Left out by the density*,

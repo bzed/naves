@@ -397,6 +397,7 @@ fn sites_at(places: impl IntoIterator<Item = (f64, f64)>) -> Vec<Site> {
             tags: BTreeMap::new(),
             around: None,
             farmyard: None,
+            setting: naves_core::buildings::Setting::default(),
             inside: Vec::new(),
         })
         .collect()
@@ -1695,6 +1696,8 @@ fn the_class_of_a_way_is_its_highway_value() {
         ("", None),
         ("\u{0}\u{202e}", None),
         ("footway", Some(StreetClass::Path)),
+        // a pedestrian line is a street, and a street beside houses as a residential one is
+        ("pedestrian", Some(StreetClass::Residential)),
     ];
     let mut list: Vec<OsmWay> = ways
         .iter()
@@ -3740,6 +3743,7 @@ fn church(id: i64, at: (f64, f64), chosen: bool) -> (Site, bool) {
             tags: BTreeMap::from([("building".to_string(), "church".to_string())]),
             around: None,
             farmyard: None,
+            setting: naves_core::buildings::Setting::default(),
             inside: Vec::new(),
         },
         chosen,

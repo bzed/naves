@@ -412,6 +412,12 @@ fn without_flat_corners(ring: &[Point]) -> Vec<Point> {
         .collect()
 }
 
+/// Whether the segments `a`-`b` and `c`-`d` cross.
+pub(crate) fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let side = |o: Point, p: Point, q: Point| (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0);
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
 /// Distance of `p` from the line piece from `a` to `b`.
 #[must_use]
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {

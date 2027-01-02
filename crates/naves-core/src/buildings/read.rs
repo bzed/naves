@@ -9,11 +9,12 @@ use naves_formats::osm::{MemberType, OsmData, Way};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
-use super::BuildingId;
 use super::group::OUTBUILDING_KINDS;
+use super::look::named_by;
 use super::models::has_castle_tag;
+use super::{BuildingId, Purpose};
 use crate::fill::in_rings;
-use crate::flat::{LIMIT, Point, Rect, overlap_area, smallest_rect};
+use crate::flat::{LIMIT, Point, Rect, overlap_area, segment_distance, smallest_rect};
 use crate::heightmap::MapGeo;
 use crate::osm::{RawWay, assemble};
 use crate::osmkind::ring_centroid;
@@ -54,6 +55,10 @@ const INSIDE_KEYS: [&str; 5] = ["shop", "office", "amenity", "tourism", "craft"]
 const INSIDE_SLACK: f64 = 1.01;
 /// The most corners of a land use ring that is checked for crossing itself.
 const CHECKED_POINTS: usize = 2000;
+/// Farmed land reaches this far, in real metres: a large building alone is a barn only there.
+const FARMED_M: f64 = 100.0;
+/// A building this near to a forest, in real metres, stands in it: a clearing is cut out of the area.
+const FOREST_M: f64 = 30.0;
 /// So many buildings near one are looked at, which bounds the work on data made to overlap.
 const MOST_NEAR: usize = 256;
 
@@ -113,6 +118,22 @@ impl Landuse {
     }
 }
 
+/// The tags of an element.
+pub(super) type Tags = BTreeMap<String, String>;
+
+/// What lies around a building beside its land use, as OpenStreetMap has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Setting {
+    /// It stands in a forest (`landuse=forest`, `natural=wood`) or at most 30 m from one.
+    pub forest: bool,
+    /// It stands on a camp site (`tourism=camp_site`, `caravan_site`, `leisure=summer_camp`).
+    pub camp: bool,
+    /// `landuse=farmland` or `farmyard` is at most 100 m away.
+    pub farmed: bool,
+    /// What the areas that hold it are of the things there are models for, in order: `landuse=quarry`, `power=plant`.
+    pub purposes: Vec<Purpose>,
+}
+
 /// One building of OpenStreetMap: its real size at its scaled place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Site {
@@ -134,6 +155,8 @@ pub struct Site {
     /// relations); None outside a farmyard. Of several, the smallest holds it, as for [`Site::around`]. The dwelling of
     /// a farm is chosen per farm (design 6.5), the one of every other group per farmyard area.
     pub farmyard: Option<usize>,
+    /// What else lies around it.
+    pub setting: Setting,
     /// The tags of the nodes and areas with `shop`, `office`, `amenity`, `tourism` or `craft` in the outline:
     /// nodes, then ways, then relations, each by id.
     pub inside: Vec<BTreeMap<String, String>>,
@@ -188,6 +211,7 @@ pub fn read_sites(osm: &OsmData, frame: &MapGeo, scale: &Scale) -> ReadSites {
     let found = buildings(osm, frame, scale.horizontal, &mut skipped);
     let mut found = without_doubles(found, scale.horizontal, &mut skipped);
     find_around(osm, frame, &mut found);
+    find_setting(osm, frame, scale.horizontal, &mut found);
     find_inside(osm, frame, &mut found);
     ReadSites {
         sites: found.into_iter().map(|f| f.site).collect(),
@@ -389,6 +413,7 @@ fn buildings(
                 tags: tags.clone(),
                 around: None,
                 farmyard: None,
+                setting: Setting::default(),
                 inside: Vec::new(),
             },
             outline,
@@ -604,6 +629,89 @@ fn find_around(osm: &OsmData, frame: &MapGeo, found: &mut [Found]) {
                 f.site.farmyard = number;
             }
         }
+    }
+}
+
+/// Whether the tags of an area are those of a forest, of a camp site and of farmed land.
+fn setting_of(tags: &Tags) -> (bool, bool, bool) {
+    let value = |key: &str| tags.get(key).map_or("", String::as_str);
+    (
+        value("landuse") == "forest" || value("natural") == "wood",
+        matches!(value("tourism"), "camp_site" | "caravan_site")
+            || value("leisure") == "summer_camp",
+        matches!(value("landuse"), "farmland" | "farmyard"),
+    )
+}
+
+/// The distance from `p` to the nearest side of `rings`.
+fn to_edge(rings: &[Vec<Point>], p: Point) -> f64 {
+    rings
+        .iter()
+        .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
+        .map(|(&a, &b)| segment_distance(p, a, b))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Sets [`Site::setting`].
+fn find_setting(osm: &OsmData, frame: &MapGeo, horizontal: f64, found: &mut [Found]) {
+    let tree = RTree::bulk_load(
+        found
+            .iter()
+            .enumerate()
+            .map(|(i, f)| GeomWithData::new([f.site.rect.centre.0, f.site.rect.centre.1], i))
+            .collect(),
+    );
+    for (id, tags) in areas(osm) {
+        // what a building says of itself it does not say of its neighbours
+        if tags.contains_key("building") {
+            continue;
+        }
+        let (forest, camp, farmed) = setting_of(tags);
+        let purposes = named_by(tags);
+        if !(forest || camp || farmed) && purposes.is_empty() {
+            continue;
+        }
+        let reach_of = |is: bool, real_m: f64| if is { real_m * horizontal } else { 0.0 };
+        let forest_reach = reach_of(forest, FOREST_M);
+        let farmed_reach = reach_of(farmed, FARMED_M);
+        let reach = forest_reach.max(farmed_reach);
+        for outline in outlines(osm, frame, id, LANDUSE_LIMITS).unwrap_or_default() {
+            let Some(outer) = outline.rings.first() else {
+                continue;
+            };
+            let bounds = envelope(outer);
+            let (low, high) = (bounds.lower(), bounds.upper());
+            let grown = AABB::from_corners(
+                [low[0] - reach, low[1] - reach],
+                [high[0] + reach, high[1] + reach],
+            );
+            for point in tree.locate_in_envelope(grown) {
+                let at = (point.geom()[0], point.geom()[1]);
+                let Some(f) = found.get_mut(point.data) else {
+                    continue;
+                };
+                let setting = &mut f.site.setting;
+                let holds = in_rings(&outline.rings, at.0, at.1);
+                if holds {
+                    setting.camp |= camp;
+                    setting.purposes.extend(&purposes);
+                }
+                let asked = forest && !setting.forest || farmed && !setting.farmed;
+                if asked {
+                    let away = if holds {
+                        0.0
+                    } else {
+                        to_edge(&outline.rings, at)
+                    };
+                    setting.forest |= forest && away <= forest_reach;
+                    setting.farmed |= farmed && away <= farmed_reach;
+                }
+            }
+        }
+    }
+    for f in found {
+        f.site.setting.purposes.sort_unstable();
+        f.site.setting.purposes.dedup();
     }
 }
 

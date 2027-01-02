@@ -217,14 +217,19 @@ What is built, from the `highway` tag:
 | `motorway`, `trunk`, `primary` | asphalt, 12 m |
 | `secondary` | asphalt, 9 m |
 | `tertiary`, `unclassified` | narrow asphalt, 7 m |
-| `residential`, `living_street`, `service` | street, 10 m |
+| `residential`, `living_street`, `pedestrian`, `service` | street, 10 m |
 | `track` with `tracktype` `grade1` or `grade2`, or a hard `surface` | gravel, 6 m |
 | `track` otherwise | dirt track, 5 m |
 | `track` with `tracktype` `grade4`, `grade5` or a very bad `smoothness` | dirt track that must only be walkable |
 | `service` with `service=driveway` or `parking_aisle` | only painted on the ground, 3 m (but see bridges below) |
-| `path`, `footway`, `cycleway`, `steps` | only painted on the ground, 1.6 m |
+| `path`, `footway`, `cycleway`, `steps` | only painted on the ground, 1.6 m (paving where it runs over a settlement and its `surface` says paved, see [Ground](ground.md)) |
 | `sac_scale=demanding_mountain_hiking` | only painted on the ground, 1 m |
 | `sac_scale=alpine_hiking` or harder, `trail_visibility=bad` | nothing |
+
+A `highway=pedestrian` line is a street: a lane where only people walk is built like a `residential` street, with
+the same pieces, joins and findings, and a house may front onto it as onto a residential one. Its `surface` tag only
+decides the paving of the road, as it does for any other road. Tagged `area=yes` it is no line but a paved place, a lot
+like a car park (see *Lots* under [Roads](#roads)).
 
 A `sac_scale` grade of `hiking` or `mountain_hiking` changes nothing: a path is the 1.6 m footpath it is, and a
 `track` or a road above it keeps what its other tags make it. In the Alps mappers put the grade of a marked trail on
@@ -494,12 +499,16 @@ after, its grades, relaxation steps, earthwork, outcome, the kept reason and its
 the tight length before and after, the largest move and the legs steeper than drawn. The progress output (also the one
 the MCP `build` tool returns) has a line `Planning the tight curves (0.4 s)` with the time the stage took.
 
-**Lots: a car park or a camp site gets one surface and smooth ground .** Car parks,
-camp sites and similar areas are *lots*: an area tagged `amenity=parking`, `amenity=tourist_bus_parking`,
-`highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`. In short: a lot gets one surface (grass, soil or
-tarmac, see above: tarmac only where the lot's own tag says paved, because a tarmac layer of its own does not show in
-the game), the roads inside it are removed, and an access road is kept and ends just inside it. The lot step runs
-before every other step of the clean-up:
+**Lots: a car park, a camp site or a square gets one surface and smooth ground.** Car parks,
+camp sites, places where people walk and similar areas are *lots*: an area tagged `amenity=parking`,
+`amenity=tourist_bus_parking`, `highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`, a `highway=pedestrian`
+tagged `area=yes` or drawn as a multipolygon, and a `place=square` whose own `surface` says paved. In short: a lot gets one surface (grass, soil or
+tarmac, see above: tarmac only where the lot's own tag says paved or where it is a paved place like a square, because a
+tarmac layer of its own does not show in the game), the roads inside it are removed, and an access road is kept and
+ends just inside it. A pedestrian area is paved ground by itself: it gets the tarmac even without a `surface` tag, unless
+its own tag says something else (`surface=grass` stays grass). A square that is no pedestrian area too needs a `surface` tag that says paved; without
+one, or with gravel or grass, it is no lot at all and stays the ground OpenStreetMap draws. Such a place is flattened like a car park, holds footpaths on its surface and has no parking on it. The lot step
+runs before every other step of the clean-up:
 - The streets inside a lot are not built, whatever their tags: aisles, driveways and yard roads become neither road
   pieces nor painted paths. A footway or cycleway through a lot stays painted, on top of the lot's surface, and a
   bridge or a tunnel of a road in a lot keeps its stretch. The bridge of an aisle or driveway in a lot is only painted.

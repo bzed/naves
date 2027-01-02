@@ -29,7 +29,7 @@ use super::rows::{
 };
 use super::space::Space;
 use super::stage::REACH_M;
-use super::{BuildingModel, Placed, Shape};
+use super::{BuildingModel, HouseSet, Placed, Shape};
 use crate::flat::{Point, Rect};
 
 /// How far from the place the row found a house is looked for in steps of a metre, in map metres.
@@ -65,6 +65,8 @@ pub struct SideHouse<'a> {
     pub house: HouseWish,
     /// The model it is chosen as.
     pub model: &'a BuildingModel,
+    /// The set of the houses around it, if the plan knows one: what stands in for its model is of that before any other.
+    pub look: Option<HouseSet>,
     /// The most the ground may be moved for it.
     pub max_move_m: f64,
 }
@@ -200,9 +202,13 @@ fn candidates_of<'a>(
     set: &ModelSet<'a>,
 ) -> Vec<(&'a BuildingModel, f64)> {
     let mut out: Vec<(&'a BuildingModel, f64)> = Vec::new();
-    for model in
-        std::iter::once(house.model).chain(stand_ins(house.model, &house.house.wall, false, set))
-    {
+    for model in std::iter::once(house.model).chain(stand_ins(
+        house.model,
+        &house.house.wall,
+        false,
+        house.look,
+        set,
+    )) {
         let Some((_, turn, _)) = wish_of(row_house, &model.shape, front, space) else {
             continue;
         };
