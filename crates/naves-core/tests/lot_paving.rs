@@ -148,7 +148,7 @@ fn a_pedestrian_area_and_a_square_are_paved_by_themselves() {
         None,
     );
     // no tag, no road: people walk there, so it is paved ground
-    let decided = decide(&[area.clone()], &[]);
+    let decided = decide(std::slice::from_ref(&area), &[]);
     assert_eq!(class_of(&decided, "osm/way/1"), Some(PAVED));
     let square = lot(
         "osm/way/2",

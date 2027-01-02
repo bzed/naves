@@ -11364,19 +11364,22 @@ fn settlement_length(surfaces: &SurfaceGrid, line: &[(f64, f64)], cell: f64) -> 
     let step = (cell / 2.0).max(0.5);
     let (mut over, mut rest) = (0.0, 0.0);
     for pair in line.windows(2) {
-        let [a, b] = pair else { continue };
-        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        let [from, to] = pair else { continue };
+        let length = (to.0 - from.0).hypot(to.1 - from.1);
         if !length.is_finite() || length <= 0.0 {
             continue;
         }
         let steps = (length / step).ceil().clamp(1.0, 1.0e6);
         let piece = length / steps;
-        let mut i = 0.0;
-        while i < steps {
-            let f = (i + 0.5) / steps;
-            i += 1.0;
-            let (x, y) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-            if surfaces.at(x, y) == SurfaceClass::Settlement {
+        let mut taken = 0.0;
+        while taken < steps {
+            let share = (taken + 0.5) / steps;
+            taken += 1.0;
+            let at = (
+                from.0 + (to.0 - from.0) * share,
+                from.1 + (to.1 - from.1) * share,
+            );
+            if surfaces.at(at.0, at.1) == SurfaceClass::Settlement {
                 over += piece;
             } else {
                 rest += piece;
