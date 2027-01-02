@@ -459,20 +459,91 @@ fn bridges_and_tunnels_are_flagged() {
     assert_eq!(flags(kind(("tunnel", "no"))), (false, false));
 }
 
+#[test]
+fn a_hiking_grade_leaves_a_track_and_its_road_a_road() {
+    // In the Alps mappers put the grade of a marked trail on the forest roads that belong to it: 76 tracks of the
+    // Berchtesgaden test map carry one, 18.8 km, and 56 of them had no road at all (#135).
+    let kind = |highway: &str, extra: (&str, &str)| classify(&tags(&[("highway", highway), extra]));
+    assert_eq!(
+        kind("track", ("sac_scale", "hiking")),
+        road(Family::Mud, true)
+    );
+    assert_eq!(
+        kind("track", ("sac_scale", "mountain_hiking")),
+        road(Family::Mud, true)
+    );
+    // a track's other tags decide, so a gravel track stays gravel
+    assert_eq!(
+        classify(&tags(&[
+            ("highway", "track"),
+            ("tracktype", "grade2"),
+            ("sac_scale", "hiking")
+        ])),
+        road(Family::Grav, true)
+    );
+    // a demanding grade is a trail of its own, and a high mountain grade leaves no trace
+    assert_eq!(
+        kind("track", ("sac_scale", "demanding_mountain_hiking")),
+        path(1.0)
+    );
+    assert_eq!(kind("track", ("sac_scale", "alpine_hiking")), None);
+    // a road above a track ignores the two grades too
+    assert_eq!(
+        kind("residential", ("sac_scale", "hiking")),
+        road(Family::City, true)
+    );
+    assert_eq!(
+        kind("tertiary", ("sac_scale", "mountain_hiking")),
+        road(Family::Asf3, true)
+    );
+    assert_eq!(
+        classify(&tags(&[
+            ("highway", "service"),
+            ("service", "driveway"),
+            ("sac_scale", "hiking")
+        ])),
+        street(3.0)
+    );
+    // a path stays the footpath it was
+    assert_eq!(kind("path", ("sac_scale", "hiking")), path(1.6));
+    assert_eq!(kind("path", ("sac_scale", "mountain_hiking")), path(1.6));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         rng_seed: RngSeed::Fixed(0x6665_6174),
         ..ProptestConfig::default()
     })]
 
+    /// `hiking` and `mountain_hiking` say nothing about the ground that a way lies on: every way keeps what its own
+    /// tags make it, a track and a road as well as a path.
     #[test]
-    fn sac_scale_never_gives_a_road(
+    fn a_hiking_grade_changes_no_way(
+        highway in prop::sample::select(vec![
+            "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
+            "service", "track", "path", "footway", "living_street", "primary_link",
+        ]),
+        sac in prop::sample::select(vec!["hiking", "mountain_hiking"]),
+    ) {
+        let plain = classify(&tags(&[("highway", highway), ("tracktype", "grade2")]));
+        let graded = classify(&tags(&[
+            ("highway", highway),
+            ("tracktype", "grade2"),
+            ("sac_scale", sac),
+        ]));
+        prop_assert_eq!(graded, plain, "{} with {}", highway, sac);
+    }
+
+    /// A demanding grade of the mountains never gives a road: it is a trail of its own or, from `alpine_hiking` on,
+    /// no trace at all.
+    #[test]
+    fn a_demanding_grade_never_gives_a_road(
         highway in prop::sample::select(vec![
             "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
             "service", "track", "path", "footway", "living_street", "primary_link",
         ]),
         sac in prop::sample::select(vec![
-            "hiking", "mountain_hiking", "demanding_mountain_hiking", "alpine_hiking",
+            "demanding_mountain_hiking", "alpine_hiking",
             "demanding_alpine_hiking", "difficult_alpine_hiking",
         ]),
     ) {
@@ -702,8 +773,16 @@ fn a_driveway_bridge_in_a_lot_stays_paint() {
 
 #[test]
 fn a_bridge_for_cars_that_is_only_painted_is_told() {
-    let mut trail = service(3, &[2, 8], &[("sac_scale", "hiking"), BRIDGE]);
+    // a grade of `demanding_mountain_hiking` and harder makes a trail of a track, not `hiking`
+    let mut trail = service(
+        3,
+        &[2, 8],
+        &[("sac_scale", "demanding_mountain_hiking"), BRIDGE],
+    );
     trail.tags.insert("highway".into(), "track".into());
+    // a track with the grade of a marked trail is the road its other tags make it
+    let mut graded = service(7, &[2, 12], &[("sac_scale", "hiking"), BRIDGE]);
+    graded.tags.insert("highway".into(), "track".into());
     let mut footbridge = service(4, &[2, 9], &[BRIDGE]);
     footbridge.tags.insert("highway".into(), "footway".into());
     let ways = vec![
@@ -711,6 +790,7 @@ fn a_bridge_for_cars_that_is_only_painted_is_told() {
         // to a yard, and with no road beyond it
         service(2, &[2, 4], &[DRIVEWAY, BRIDGE]),
         trail,
+        graded,
         footbridge,
         // a bridge that is built, and a driveway on the ground
         service(5, &[2, 10], &[BRIDGE]),

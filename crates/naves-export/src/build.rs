@@ -116,6 +116,9 @@ pub struct BuildOutput {
     /// The mods players need, one line each, then a `note:` line for every chosen mod that no model comes from;
     /// empty for a project without mods.
     pub mods: Vec<String>,
+    /// One line on whose temperatures a map without `[weather.real]` has, and the command that fetches the real
+    /// ones of its place; `None` when the project has the table.
+    pub weather: Option<String>,
 }
 
 /// A chosen mod that gives the build no models, although a model of the world may be its.
@@ -2467,12 +2470,9 @@ fn build_with_in_pool(
     write_report(&layout, &generated, project, &layers)?;
     write_mod_list(project_dir, declared.list.as_ref())?;
     drop(pack_span);
-    Ok(output_of(
-        layout,
-        &generated,
-        warnings,
-        declared.list.as_ref(),
-    ))
+    let mut output = output_of(layout, &generated, warnings, declared.list.as_ref());
+    output.weather = weather_note(project);
+    Ok(output)
 }
 
 /// Checks, before anything is written, the installed models of the forest objects and rocks the build placed against
@@ -2552,7 +2552,24 @@ fn output_of(
             .map(|report| report.summary(&generated.clean)),
         edits: edits_summary(generated),
         mods: mods.map(ModList::lines).unwrap_or_default(),
+        weather: None,
     }
+}
+
+/// The one line a map without `[weather.real]` gets: whose temperatures it has, and the command that fetches the
+/// real ones of its place. A map with `[weather]` but no table has the climate's, a map without the section has them
+/// the game gives its world class, so both are told (#149).
+fn weather_note(project: &Project) -> Option<String> {
+    let fetched = project
+        .weather
+        .as_ref()
+        .is_some_and(|weather| weather.real.is_some());
+    (!fetched).then(|| {
+        format!(
+            "The map has the temperatures of {}; `naves weather fetch` fetches the real ones of its place",
+            project.climate.map_name()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -2565,6 +2582,48 @@ mod tests {
         SIGNAL_MODEL,
     };
     use naves_core::smooth::WidenedZone;
+
+    /// A real weather table with every value in range; what it holds does not matter here.
+    fn sample_weather() -> RealWeather {
+        RealWeather {
+            source: "Open-Meteo".to_string(),
+            fetched_year: 2026,
+            lat: 47.585,
+            lon: 12.965,
+            ref_elevation_m: 610.0,
+            t_max_c: [20.0; 12],
+            t_min_c: [-5.0; 12],
+            wet_days: [0.4; 12],
+            snow_share: [0.0; 12],
+            cloud_cover: [0.5; 12],
+            rel_humidity: [0.7; 12],
+            wind_dir_deg: [0.0; 12],
+            wind_speed_ms: [4.0; 12],
+        }
+    }
+
+    #[test]
+    fn a_map_without_a_fetched_weather_table_says_whose_temperatures_it_has() {
+        let mut project = Project::new("T", 47.585, 12.965, 2048.0);
+        project.climate = naves_core::climate::Climate::Dry;
+        assert_eq!(
+            weather_note(&project).as_deref(),
+            Some(
+                "The map has the temperatures of Nasdara; `naves weather fetch` fetches the real ones of its place"
+            )
+        );
+        project.climate = naves_core::climate::Climate::Cold;
+        assert!(weather_note(&project).unwrap().contains("Sakhal"));
+        project.climate = naves_core::climate::Climate::Temperate;
+        assert!(weather_note(&project).unwrap().contains("Livonia"));
+        // a table of the place is what the map has, so there is nothing to say
+        let mut fetched = project.clone();
+        fetched.weather = Some(naves_core::weather::WeatherSettings {
+            real: Some(sample_weather()),
+            ..naves_core::weather::WeatherSettings::default()
+        });
+        assert!(weather_note(&fetched).is_none());
+    }
 
     #[test]
     fn generated_rails_and_water_have_their_own_origin() {
