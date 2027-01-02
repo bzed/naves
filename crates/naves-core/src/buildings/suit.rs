@@ -265,16 +265,16 @@ impl Around {
     }
 }
 
-/// The most metres of a hall with this tag in a group of this kind.
+/// The most metres of a hall with this tag in a group of this kind: its own tag holds everywhere.
 fn hall_m(own: Option<u8>, group: GroupKind) -> Option<f64> {
-    let of_its_place = match group {
-        GroupKind::Town => HALL_TOWN_M,
-        GroupKind::Village => HALL_VILLAGE_M,
-        GroupKind::Farm | GroupKind::Single => return None,
-    };
-    Some(own.map_or(of_its_place, |levels| {
-        HALL_VILLAGE_M.max(HALL_STOREY_M * (f64::from(levels) + 1.0))
-    }))
+    if let Some(levels) = own {
+        return Some(HALL_VILLAGE_M.max(HALL_STOREY_M * (f64::from(levels) + 1.0)));
+    }
+    match group {
+        GroupKind::Town => Some(HALL_TOWN_M),
+        GroupKind::Village => Some(HALL_VILLAGE_M),
+        GroupKind::Farm | GroupKind::Single => None,
+    }
 }
 
 /// What suits every building of `input`, in the order of its sites.

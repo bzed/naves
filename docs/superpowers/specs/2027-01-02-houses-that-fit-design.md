@@ -48,7 +48,8 @@ building whose tags name that purpose, never to fill a gap).
 7. **Storeys are a limit.** At most one more than `building:levels`; without it the median of the tagged buildings within
    200 m (three at least), else two in a village (a farm, a single) and three in a town. The median and the two numbers are
    the limit themselves, only a tag of its own gets one more. Height limits for halls and barns without such tags: 9 m in a
-   village, 12 m in a town, none on a farm or alone; with a tag 4 m a storey. Nine and not eight, because the plain halls and
+   village, 12 m in a town, none on a farm or alone; with a tag 4 m a storey (9 m at least), on a farm
+   and alone too. Nine and not eight, because the plain halls and
    cowsheds of the game are 8.2 to 8.6 m high and one barn alone is lower. Where nothing is low enough the lowest is taken.
    What stands in for a model later is no higher than that, or than two storeys and 9 m.
 8. A large lone building without a use is a barn only within 100 m of farmland or a farmyard, else a large house.

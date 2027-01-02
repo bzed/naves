@@ -65,7 +65,7 @@ map has anything of Nasdara.
 **Then the height.** A building gets at most one storey more than its `building:levels` says. Without that tag it gets as
 many as the middle one of the tagged buildings within 200 m in reality has, where there are three at least; else two, or
 three in a town. Halls and barns in a village are at most 9 m high and in a town 12 m (with `building:levels`, 4 m for each
-of those storeys if that is more). Where the game has nothing that low, the lowest is taken. Churches, castles, stations and
+of those storeys if that is more, and then also on a farm and alone). Where the game has nothing that low, the lowest is taken. Churches, castles, stations and
 the plant of a works are as high as they are.
 
 **Then the size**: a model fits when its longer and its shorter side are 0.7 to 1.25 times those of the real building.

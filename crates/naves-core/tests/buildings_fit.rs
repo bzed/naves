@@ -662,6 +662,13 @@ fn halls_keep_to_the_height_of_their_place_and_churches_to_none() {
         in_village[0].low_enough(&models[0]),
         "three storeys are as high"
     );
+    // on a farm and alone its own tag holds too, and without one it is as high as it is
+    let one_storey = with_levels(1, (0.0, 0.0), "1");
+    for group in [GroupKind::Farm, GroupKind::Single] {
+        assert_eq!(of(hall, &one_storey, group), Some("low_hall"));
+        let untagged = suiting(std::slice::from_ref(&plain), group, None);
+        assert!(untagged[0].low_enough(&models[0]));
+    }
     assert_eq!(
         of(Category::Church, &plain, GroupKind::Village),
         Some("church")
