@@ -1256,3 +1256,21 @@ fn plants_keep_off_the_whole_model_the_user_put_in_the_place_of_a_cross() {
     assert!(kept((cross.x - 7.0, cross.y)));
     assert!(!kept((cross.x - 9.0, cross.y)));
 }
+
+#[test]
+fn a_wayside_cross_takes_a_narrow_place_where_there_is_no_wide_one() {
+    // two wide roads with 1.4 m between them: no place is 1.5 m off both, but the plinth has room
+    let south = [(200.0, 480.0), (800.0, 480.0)];
+    let north = [(200.0, 520.0), (800.0, 520.0)];
+    let mut world = World::new();
+    world.way(KeepKind::Road, &south, 19.3);
+    world.way(KeepKind::Road, &north, 19.3);
+    world.simple(1, (500.0, 499.0), &[("historic", "wayside_cross")]);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 1, "{:?}", built.report);
+    for corner in corners(crosses[0]) {
+        assert!(off_the_way(corner, &south, 19.3) > 0.0);
+        assert!(off_the_way(corner, &north, 19.3) > 0.0);
+    }
+}

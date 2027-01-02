@@ -494,11 +494,6 @@ fn a_moved_cross_stays_when_the_data_has_no_cross_any_more() {
     assert_eq!(crosses.len(), 1, "{crosses:?}");
     assert_eq!(crosses[0].id, cross.id);
     assert!((crosses[0].x - cross.x - 50.0).abs() < 0.1, "{crosses:?}");
-    assert!(
-        (generated.warnings.iter()).any(|w| w.contains("node/101")),
-        "{:?}",
-        generated.warnings
-    );
 }
 
 #[test]

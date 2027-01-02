@@ -76,5 +76,5 @@ and `stones`. A map without a cross has no section, as a build without the stage
 
 Every cross has an id of its own (`cross/node/1234/0`), so that it is moved, turned, replaced, deleted and reset in the
 editor like the other objects the build places, and its edits are kept in `edits/objects.toml`. The stones at the foot of
-a cross are slots of the cross's id. A cross you moved or replaced stays when OpenStreetMap no longer has it, and the build
-names it; a moved summit cross is then 2 m tall.
+a cross are slots of the cross's id. A cross you moved or replaced stays when OpenStreetMap no longer has it, and the
+findings list its edit; a moved summit cross is then 2 m tall.

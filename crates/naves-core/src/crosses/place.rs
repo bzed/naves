@@ -221,6 +221,15 @@ pub(super) fn wayside(
     };
     let facing = |at: Point, foot: Option<Point>| foot.map_or(0.0, |foot| azimuth(at, foot));
     let foot = best.map(|(_, _, foot, ..)| foot);
+    // with room around it, else wherever its outline is free
+    let nearest_free = || {
+        let roomy = |at: Point| {
+            grid.on_map(at)
+                && !grid.blocked_at(at, |kind| keep_wayside(kind).map(|off| off + BESIDE_M))
+        };
+        nearest(from, limit, &roomy)
+            .or_else(|| nearest(from, limit, &|at| free(at, facing(at, foot))))
+    };
     let on_its_way = best.filter(|&(_, away, _, half, ..)| away <= half);
     let at = if let Some((_, away, foot, half, a, b)) = on_its_way {
         // it stands on the way: beside its edge, and on the side it stands on
@@ -242,7 +251,7 @@ pub(super) fn wayside(
             let near = (put.0 - from.0).hypot(put.1 - from.1) <= limit;
             (near && free(put, azimuth(put, foot))).then_some(put)
         });
-        beside_it.or_else(|| free_between_ways(grid, from, limit))?
+        beside_it.or_else(nearest_free)?
     } else if free(from, facing(from, foot)) {
         from
     } else {
@@ -252,7 +261,7 @@ pub(super) fn wayside(
         if grid.blocked_at(from, closed) {
             return None;
         }
-        free_between_ways(grid, from, limit)?
+        nearest_free()?
     };
     Some(WaysidePlace {
         at,
@@ -260,19 +269,14 @@ pub(super) fn wayside(
     })
 }
 
-/// The place nearest to `from`, in steps of a metre and at most `reach` metres away, that is [`BESIDE_M`] off everything
-/// that a wayside cross keeps off ([`keep_wayside`]), more than any of its models reaches. Of two as near the one further
-/// south, then west.
-fn free_between_ways(grid: &KeepGrid, from: Point, reach: f64) -> Option<Point> {
+/// The `free` place nearest to `from`, in steps of a metre and at most `reach` metres away. Of two as near the one
+/// further south, then west.
+fn nearest(from: Point, reach: f64, free: &dyn Fn(Point) -> bool) -> Option<Point> {
     let steps = || (-20_i32..=20).map(f64::from);
     steps()
         .flat_map(|north| steps().map(move |east| (east, north)))
-        .filter(|&(east, north)| east.hypot(north) <= reach)
         .map(|(east, north)| (east.hypot(north), (from.0 + east, from.1 + north)))
-        .filter(|&(_, at)| {
-            grid.on_map(at)
-                && !grid.blocked_at(at, |kind| keep_wayside(kind).map(|off| off + BESIDE_M))
-        })
+        .filter(|&(away, at)| away <= reach && free(at))
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, at)| at)
 }
