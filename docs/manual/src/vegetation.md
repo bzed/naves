@@ -192,7 +192,8 @@ bare ground. Neither the thickets nor the single trees of the Kampfzone have thi
 and forest ground, and (except on an alpine map, see the next paragraph) on rock up to a slope of 35 degrees (real mountain pine grows on limestone and scree; steeper
 rock stays bare). They never grow on tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare
 soil, not on snow except on a cold map or with the boreal profile, and not on slopes above 45 degrees. Painting one of
-those grounds keeps the belt off a place; painting rock does so only where the slope is above 35 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
+those grounds keeps the belt off a place; painting rock does so only where the slope is above 35 degrees (on an alpine
+map at any slope, unless scrub is drawn there). On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
 forest's stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small; a
 `[[fill]]` with the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of the
 spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge
@@ -209,7 +210,8 @@ with ground above the line of the profile:
   500 m real below the tree line up is planted with the plants of the belt as closed thickets with clear edges and
   narrow gaps, instead of ordinary scrub. In the lowest 100 m both stand side by side; further down it is ordinary scrub.
 - *Between the last trees*: in the upper 300 m of the forest, thickets fill the gaps that open there. They take a share
-  of its ground that rises from nothing to 30 % at the tree line. Dense stands have no gaps.
+  of its ground that rises from nothing to 30 % at the tree line. Dense stands have no gaps, and where the tree cover is
+  measured the thickets take no more than it leaves open.
 - *Above the tree line*: where the map draws scrub within 300 m real of the height of the line (at least 5 ha real),
   only that scrub is mountain pine, besides the single small trees of the lowest 100 m. Without it the belt above is
   assumed as described before, but on grass and meadow only, not on rock, scree or moss.
@@ -217,7 +219,7 @@ with ground above the line of the profile:
   no mountain pine, unless scrub is drawn there.
 - *Above the belt*: single low pines stand in hollows with grass (at most two per hectare; the fill `dwarf_pine/low`).
 - *Measured low growth*: where a tree cover file with `low_growth = true` measures the belt, its cover decides how much
-  stands there, also on drawn scrub. The rules for crests and rock hold as well.
+  stands there, also on drawn scrub, which has no other bushes there. The rules for crests and rock hold as well.
 
 No tree stands on ground that OpenStreetMap draws as `natural=bare_rock` or `natural=scree` from 300 m real below the
 tree line up, whatever the land cover says, and no mapped single tree or tree row either.

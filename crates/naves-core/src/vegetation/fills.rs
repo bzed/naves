@@ -1097,16 +1097,13 @@ fn kampfzone_m(input: &VegetationInput<'_>) -> f64 {
 }
 
 /// Whether ordinary scrub can stand in the cell of scrub from `low` to `high`: on a map with [`MountainGround`] only
-/// where not all of it is mountain pine ([`is_drawn_pine`]).
+/// where not all of it is left to the mountain pine ([`mountain_has_scrub`]).
 fn scrub_may_stand(input: &VegetationInput<'_>, low: (f64, f64), high: (f64, f64)) -> bool {
     let Some(mountain) = input.mountain else {
         return true;
     };
     let wide = widened(low, high);
     !mountain.is_scrub(middle(low, high))
-        || input
-            .measured
-            .is_some_and(|m| m.belt_is_measured_in(wide.0, wide.1))
         || effective_between(input, wide.0, wide.1)
             .is_none_or(|(lowest, _)| !mountain.all_scrub_is_pine_from(lowest))
 }
@@ -1735,7 +1732,7 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let site = site(input, at);
     if input
         .mountain
-        .is_some_and(|mountain| is_drawn_pine(input, mountain, site, at))
+        .is_some_and(|mountain| mountain_has_scrub(input, mountain, site, at))
     {
         return 0.0;
     }
@@ -1837,6 +1834,17 @@ fn is_drawn_pine(
         && !in_measured_belt(input, site, at)
 }
 
+/// Whether the plants of the mountain pine are all that drawn scrub at `at` has, so that no ordinary scrub stands there:
+/// where it is mountain pine ([`is_drawn_pine`]), and in the belt where measured low growth says how much grows.
+fn mountain_has_scrub(
+    input: &VegetationInput<'_>,
+    mountain: &MountainGround,
+    site: Site,
+    at: (f64, f64),
+) -> bool {
+    in_measured_belt(input, site, at) || is_drawn_pine(input, mountain, site, at)
+}
+
 /// What mountain pine stands at `at`: thickets on drawn scrub, cut by narrow gaps; patches in the gaps between the last
 /// trees; above the tree line what the low growth of a file measures, else nothing more where the map draws its belt,
 /// else the assumed belt; single low pines in the hollows above. Without drawn scrub none stands on rock or on a crest.
@@ -1936,8 +1944,8 @@ fn pine_may_grow(
 }
 
 /// Whether a place in a band with trees lies in a gap of the thinning forest that mountain pine fills: the gaps that open
-/// first, on a share of the forest's ground that rises from 0 at 300 m below the tree line to 30 % at it. A dense stand
-/// has no gaps.
+/// first, on a share of the forest's ground that rises from 0 at 300 m below the tree line to 30 % at it, but never more
+/// than the measured cover leaves open. A dense stand has no gaps.
 fn in_pine_gap(
     input: &VegetationInput<'_>,
     mountain: &MountainGround,
@@ -1949,15 +1957,12 @@ fn in_pine_gap(
         return false;
     }
     let (seed, scale) = (input.project.vegetation.seed, &input.project.scale);
-    // the noise that thins the trees there: that of the measured cover or that of the tree line
-    let clump = if measured_cover(input, &Place::new(input, at)).is_some() {
-        measured::clump(seed, scale, at)
-    } else if in_forest_stand(input, site, at) {
-        return false;
-    } else {
-        clump_noise(seed, scale, at)
-    };
-    in_deep_gap(clump, share)
+    // by the noise that thins the trees there: that of the measured cover or that of the tree line
+    if let Some(cover) = measured_cover(input, &Place::new(input, at)) {
+        let open = 1.0 - spacing_for_cover(cover).share;
+        return in_deep_gap(measured::clump(seed, scale, at), share.min(open));
+    }
+    !in_forest_stand(input, site, at) && in_deep_gap(clump_noise(seed, scale, at), share)
 }
 
 /// The share of a fill of the dwarf-pine belt that stays at `at`, in a band with bushes and no trees and on the ground

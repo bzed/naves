@@ -306,6 +306,26 @@ fn pines_fill_the_gaps_between_the_last_trees() {
 }
 
 #[test]
+fn a_dense_measured_wood_has_no_gaps_for_pines() {
+    // low enough that no place counts as above the line, wherever its height wanders
+    let share = |percent: u8| {
+        let mut v = Veg::on_mountain(
+            project(),
+            &|_, _| TREES,
+            OsmData::default(),
+            ground(|_, _| 1750.0),
+            (1900.0, TreeLineFrom::DrawnWood),
+        );
+        measure_low_growth(&mut v, percent);
+        pine_ground(&all(&v), (100.0, 100.0), (900.0, 900.0))
+    };
+    // no tree is thinned out at 90 %, so nothing is open; at 10 % the woods have gaps
+    let (dense, open) = (share(90), share(10));
+    assert!(dense <= 0.0, "{dense}");
+    assert!(open > 0.02, "{open}");
+}
+
+#[test]
 fn low_pines_above_the_belt_stand_in_hollows_only() {
     // waves of 200 m from crest to crest, 20 m high, well above the belt
     let waves = |x: f64| 2400.0 + 10.0 * (x / 200.0 * std::f64::consts::TAU).cos();
@@ -411,16 +431,20 @@ fn measured_low_growth_decides_the_belt() {
         );
         measure_low_growth(&mut v, percent);
         let plants = all(&v);
+        assert!(!plants.iter().any(|o| o.id.feature.starts_with("scrub:")));
         (
             pine_ground(&plants, (210.0, 100.0), (590.0, 900.0)),
             pine_ground(&plants, (650.0, 100.0), (950.0, 900.0)),
         )
     };
-    // nothing measured: no pine, drawn scrub or not
+    // nothing measured: no pine and no ordinary scrub, drawn scrub or not; the few places of drawn scrub that count as
+    // below or above the belt have their pine
     let (scrub, grass) = pines(0, SHRUBS);
     assert!(grass <= 0.0, "{grass}");
-    assert!(scrub < 0.5, "{scrub}");
-    // closed: pine beside the scrub too, but not on rock
+    assert!(scrub < 0.02, "{scrub}");
+    // closed: pine on drawn scrub and beside it, but not on rock
+    let (scrub, _) = pines(90, SHRUBS);
+    assert!(scrub > 0.9, "{scrub}");
     let (rock, grass) = pines(90, BARE);
     assert!(grass > 0.9, "{grass}");
     assert!(rock <= 0.02, "{rock}");
