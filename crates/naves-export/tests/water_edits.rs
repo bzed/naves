@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The user's edits of the pipes that the build lays last: those of a culvert, and those where a stream runs into the
-//! fill of a road.
+//! The user's edits of the pipes that the build lays last: those of a bridge that is a culvert, and those of a stream under
+//! the fill of a road.
 
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "a test fails loudly")]
@@ -66,8 +66,8 @@ fn save(proj: &Path, frame: &MapGeo, edits: &[(&PlacedObject, ObjectAction)]) {
 
 #[test]
 fn edits_of_pipes_do_what_they_say() {
-    let mouths: &dyn Fn(&Path) -> Project = &|proj| project_water_fill(proj, 4.0);
-    for (make, feature) in [(mouths, "mouth/600#0"), (&project_water_culvert, "611:")] {
+    let fill: &dyn Fn(&Path) -> Project = &|proj| project_water_fill(proj, 4.0);
+    for (make, feature) in [(fill, "610:"), (&project_water_culvert, "611:")] {
         let (_dir, env, proj) = setup();
         let p = make(&proj);
         let before = build(&proj, &p, &env);

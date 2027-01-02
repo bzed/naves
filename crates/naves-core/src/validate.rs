@@ -1955,11 +1955,12 @@ fn levelled_violations(net: &PlacedNetwork) -> Vec<Violation> {
 /// [`check_roads`] made from the plan.
 #[must_use]
 pub fn culvert_violations(net: &PlacedNetwork, pipes: &[PlacedPipe]) -> Vec<Violation> {
-    let mut laid: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut laid: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
     for pipe in pipes {
         if let Some(id) = &pipe.object.id {
-            let n = laid.entry(id.feature.as_str()).or_insert(0);
+            let (n, scale) = laid.entry(id.feature.as_str()).or_insert((0, 1.0));
             *n = n.saturating_add(1);
+            *scale = scale.min(pipe.object.scale);
         }
     }
     culvert_report(net, Some(&laid))
@@ -1967,9 +1968,12 @@ pub fn culvert_violations(net: &PlacedNetwork, pipes: &[PlacedPipe]) -> Vec<Viol
 
 /// One violation for each bridge built as a fill with culvert pipes (`bridge_culverted`), at its first crossing: the
 /// bridge, the water it crossed (by kind), how high its line stood above it (the highest of its crossings) and how
-/// many pipes were laid (`laid`, by the bridge's stretch; `None`: as many as planned); a fill whose pipes would all lie
+/// many pipes were laid (`laid`, by the bridge's stretch, with the smallest scale; `None`: as planned); a fill whose pipes would all lie
 /// buried says so, at the bridge's middle, or at the crossing where only the build saw it.
-fn culvert_report(net: &PlacedNetwork, laid: Option<&BTreeMap<&str, usize>>) -> Vec<Violation> {
+fn culvert_report(
+    net: &PlacedNetwork,
+    laid: Option<&BTreeMap<&str, (usize, f64)>>,
+) -> Vec<Violation> {
     net.bridge_fits
         .iter()
         .filter_map(|f| {
@@ -1988,9 +1992,26 @@ fn culvert_report(net: &PlacedNetwork, laid: Option<&BTreeMap<&str, usize>>) -> 
                 ));
             };
             let height = crossings.iter().map(|c| c.height).fold(0.0, f64::max);
-            let pipes: usize = laid.map_or_else(
-                || crossings.iter().map(|c| c.count).sum(),
-                |laid| laid.get(f.stretch.as_str()).copied().unwrap_or(0),
+            let (pipes, scale) = laid.map_or_else(
+                || {
+                    let count = crossings.iter().map(|c| c.count).sum();
+                    (count, crossings.iter().map(|c| c.scale).fold(1.0, f64::min))
+                },
+                // a pipe is named after the bridge, or after the stretch of it that the water crosses
+                |laid| {
+                    let names: BTreeSet<&str> = f
+                        .stretches
+                        .iter()
+                        .chain([&f.stretch])
+                        .map(String::as_str)
+                        .collect();
+                    names
+                        .iter()
+                        .filter_map(|name| laid.get(name))
+                        .fold((0_usize, 1.0_f64), |all, of| {
+                            (all.0.saturating_add(of.0), all.1.min(of.1))
+                        })
+                },
             );
             let water: Vec<&str> = crossings.iter().map(|c| c.kind.name()).collect();
             if pipes == 0 {
@@ -2004,7 +2025,6 @@ fn culvert_report(net: &PlacedNetwork, laid: Option<&BTreeMap<&str, usize>>) -> 
                     ),
                 ));
             }
-            let scale = crossings.iter().map(|c| c.scale).fold(1.0, f64::min);
             let scaled = if scale < 1.0 - 1e-9 {
                 format!(" at scale {scale:.2}")
             } else {

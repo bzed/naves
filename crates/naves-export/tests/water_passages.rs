@@ -13,9 +13,11 @@
 mod common;
 
 use common::{project_on, quiet, setup};
+use naves_core::culvert::PIPE_PRESET;
 use naves_core::project::HeightSolve;
 use naves_core::validate::{Rule, Violation};
-use naves_core::water::passages::PIPE_ROOM_M;
+use naves_core::water::passages::{PIPE_MIN_M, PIPE_ROOM_M};
+use naves_core::water::wet::Sheets;
 use naves_export::generate::{Generated, Stages, WaterBuilt, generate_with};
 
 /// A way of the fixtures: its id, nodes and tags.
@@ -200,4 +202,202 @@ fn a_crossing_nothing_can_open_is_told_with_the_height_that_is_missing() {
         "{}",
         told[0].message
     );
+}
+
+/// A pipe as it is laid: where its middle is, its heading, half its length and its width, and how high its lowest line lies.
+#[derive(Debug, Clone, Copy)]
+struct Laid {
+    at: (f64, f64),
+    heading: (f64, f64),
+    half: f64,
+    width: f64,
+    bottom: f64,
+}
+
+/// The model of the fixture is 3.04 m long and 2.46 m wide, and its origin lies 0.23 m over its lowest line.
+const MODEL: (f64, f64, f64) = (3.04, 2.46, 0.23);
+
+/// The pipes under the line of the way `way`.
+fn pipes(built: &Generated, way: i64) -> Vec<Laid> {
+    built
+        .objects
+        .iter()
+        .zip(&built.heights)
+        .filter(|(o, _)| {
+            o.id.as_ref().is_some_and(|id| {
+                id.preset == PIPE_PRESET && id.feature.starts_with(&format!("{way}:"))
+            })
+        })
+        .map(|(o, height)| Laid {
+            at: (o.x, o.y),
+            heading: o.yaw.sin_cos(),
+            half: MODEL.0 * o.scale / 2.0,
+            width: MODEL.1 * o.scale,
+            bottom: f64::from(*height) - MODEL.2 * o.scale,
+        })
+        .collect()
+}
+
+/// The two outer ends of a row of pipes, each `out` metres outside it, with the pipe it belongs to.
+fn mouths(row: &[Laid], out: f64) -> [((f64, f64), Laid); 2] {
+    let (first, last) = (row[0], row[row.len() - 1]);
+    let end = |pipe: Laid, side: f64| {
+        let along = side * (pipe.half + out);
+        let at = (
+            pipe.at.0 + pipe.heading.0 * along,
+            pipe.at.1 + pipe.heading.1 * along,
+        );
+        (at, pipe)
+    };
+    [end(first, -1.0), end(last, 1.0)]
+}
+
+/// Fails where a row of pipes of `built` is shut at an end, or where no water is seen right outside it.
+fn assert_flows(built: &Generated, row: &[Laid], what: &str) {
+    assert!(!row.is_empty(), "{what}: no pipe");
+    let sheets = Sheets::of(&water(built).sheets);
+    for (at, pipe) in mouths(row, 0.3) {
+        let ground = built.heightmap.sample_game(at.0, at.1);
+        assert!(
+            ground < pipe.bottom + pipe.width / 2.0 + 0.05,
+            "{what}: {ground:.2} before a pipe at {:.2} of {:.2} m, {at:?}",
+            pipe.bottom,
+            pipe.width
+        );
+    }
+    for (at, _) in mouths(row, 1.5) {
+        let ground = built.heightmap.sample_game(at.0, at.1);
+        assert!(
+            sheets.at(at).is_some_and(|(surface, _)| surface > ground),
+            "{what}: no water at {at:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_goes_on_behind_a_road_a_track_and_a_railway_through_a_pipe() {
+    for solve in SOLVES {
+        for line in [
+            across("highway", "tertiary"),
+            across("highway", "track"),
+            across("railway", "rail"),
+        ] {
+            let what = format!("{line:?} {solve:?}");
+            let nodes = [STREAM, ACROSS].concat();
+            let on = built(|_, _| 0.0, &nodes, &[stream(), line], solve);
+            let row = pipes(&on, 20);
+            assert_flows(&on, &row, &what);
+            // under the line there is a pipe, with its cover
+            let at = water(&on).crossings[0].at;
+            let under = row
+                .iter()
+                .any(|p| (p.at.0 - at.0).hypot(p.at.1 - at.1) <= p.half + 0.1);
+            assert!(under, "{what}: {row:?}");
+            for pipe in &row {
+                assert!(pipe.width >= PIPE_MIN_M - 1e-6, "{what}: {pipe:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bridge_of_the_map_over_a_small_stream_gets_its_pipe_where_the_bed_is() {
+    // the road is 6 m of bridge on the map, and its stream 1 m wide on flat ground
+    let nodes = [
+        STREAM[0],
+        STREAM[1],
+        ACROSS[0],
+        ACROSS[1],
+        (5, 497.0, 500.0),
+        (6, 503.0, 500.0),
+    ];
+    let road = [("highway", "track")];
+    let bridge = vec![("highway", "track"), ("bridge", "yes"), ("layer", "1")];
+    let ways = [
+        stream(),
+        (20, vec![3, 5], road.to_vec()),
+        (21, vec![5, 6], bridge),
+        (22, vec![6, 4], road.to_vec()),
+    ];
+    let on = built(|_, _| 0.0, &nodes, &ways, HeightSolve::Joints);
+    let all: Vec<_> = (20..=22).flat_map(|way| pipes(&on, way)).collect();
+    assert_flows(&on, &all, "the bridge");
+    let of_all = on
+        .objects
+        .iter()
+        .filter(|o| o.id.as_ref().is_some_and(|id| id.preset == PIPE_PRESET));
+    assert_eq!(of_all.count(), all.len(), "other pipes lie there too");
+}
+
+#[test]
+fn a_stream_is_open_between_two_roads_that_are_thirty_metres_apart() {
+    let nodes = [
+        STREAM.as_slice(),
+        &ACROSS,
+        &[(5, 200.0, 530.0), (6, 800.0, 530.0)],
+    ]
+    .concat();
+    let second = (21, vec![5, 6], vec![("highway", "tertiary")]);
+    let ways = [stream(), across("highway", "tertiary"), second];
+    let on = built(|_, _| 0.0, &nodes, &ways, HeightSolve::Joints);
+    for way in [20, 21] {
+        assert_flows(&on, &pipes(&on, way), &format!("road {way}"));
+    }
+    let sheets = Sheets::of(&water(&on).sheets);
+    let crossings = &water(&on).crossings;
+    let middle = (500.0, f64::midpoint(crossings[0].at.1, crossings[1].at.1));
+    for off in [-3.0, 0.0, 3.0] {
+        let at = (middle.0, middle.1 + off);
+        let ground = on.heightmap.sample_game(at.0, at.1);
+        assert!(
+            sheets.at(at).is_some_and(|(surface, _)| surface > ground),
+            "no water at {at:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_that_leaves_the_map_right_behind_a_road_gets_its_pipe() {
+    let nodes = [
+        (1, 500.0, 800.0),
+        (2, 500.0, -40.0),
+        (3, 200.0, 20.0),
+        (4, 800.0, 20.0),
+    ];
+    let ways = [stream(), across("highway", "tertiary")];
+    let on = built(|_, _| 0.0, &nodes, &ways, HeightSolve::Joints);
+    // the water ends with the map, a few metres behind the road: the pipe goes as far
+    let row = pipes(&on, 20);
+    let end = *water(&on).network.reaches[0].points.last().unwrap();
+    let [(above, _), (below, _)] = mouths(&row, 1.5);
+    assert!((below.0 - end.0).hypot(below.1 - end.1) < 2.5, "{below:?}");
+    let sheets = Sheets::of(&water(&on).sheets);
+    let ground = on.heightmap.sample_game(above.0, above.1);
+    assert!(
+        sheets
+            .at(above)
+            .is_some_and(|(surface, _)| surface > ground),
+        "no water at {above:?}"
+    );
+}
+
+#[test]
+fn without_water_on_the_map_the_water_stage_changes_nothing() {
+    let (_dir, env, proj) = setup();
+    let p = project_on(
+        &proj,
+        |x, _| x * 0.01,
+        &ACROSS,
+        &[across("highway", "tertiary")],
+    );
+    let of = |water: bool| {
+        let stages = Stages {
+            water,
+            rail: true,
+            ..Stages::NO_PLANTS
+        };
+        let on = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+        (on.objects, on.heights, on.pitches, on.heightmap)
+    };
+    assert_eq!(of(true), of(false));
 }

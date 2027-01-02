@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
   lake or a river right behind the road, the road rises within its grade. What is still too low is told by the new
   finding `water_crossing_closed`, with the height that is missing and why. The beds of streams change near every
   crossing with the next build.
+- **Streams go on under roads and railways through rows of concrete pipes**, from the bed on one side to the bed on the
+  other and with both mouths open, also where OpenStreetMap has no bridge. Before, most streams ended at a road and began
+  again behind it. Two roads close together have open water between them where at least 6 m of the bed are open there. The pipes are
+  numbered anew: an edit of a pipe (`edits/objects.toml`) may now belong to another one or to none (`orphaned_edit`), so
+  look at yours after the next build. A map without water keeps its pipes as they were.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.

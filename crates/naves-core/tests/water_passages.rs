@@ -214,6 +214,28 @@ fn a_road_that_falls_with_the_water_is_read_place_by_place() {
 }
 
 #[test]
+fn the_bed_stays_low_as_far_as_a_road_covers_the_water() {
+    // beside the crossing the ground over the water is road for 12 m more on either side, lower the further it goes
+    let base = grid(CELL_M, 400.0, |_, _| 100.0);
+    let mut road = stands(200.0, 100.0);
+    for (aside, z) in [(6.0, 99.5), (12.0, 99.0)] {
+        road.extend(stands(200.0 - aside, z));
+        road.extend(stands(200.0 + aside, z));
+    }
+    let over = [passage("w", 200.0, 180.0, false)];
+    let (first, under) = solved(&stream(), &base, &over, &road);
+    for along in [166.0, 170.0, 190.0, 194.0] {
+        let room = 99.0 - bed(&under, along);
+        assert!(room > PIPE_ROOM_M - 1e-6, "{along}: {room}");
+    }
+    assert!((bed(&under, 120.0) - bed(&first, 120.0)).abs() < 1e-9);
+    assert_eq!(closed(&stream(), &under, &over, &road), []);
+    // and where it is not low enough there, that is told
+    let told = closed(&stream(), &first, &over, &road);
+    assert!((told[0].missing_m - (PIPE_ROOM_M - 99.0 + bed(&first, 190.0))).abs() < 1e-6);
+}
+
+#[test]
 fn the_water_gives_way_no_further_than_its_limit_and_the_rest_is_told() {
     let base = grid(CELL_M, 400.0, |_, _| 100.0);
     let net = stream();

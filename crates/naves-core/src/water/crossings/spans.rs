@@ -140,6 +140,9 @@ impl Span<'_> {
     }
 }
 
+/// Two crossings with less open water than this between them share one culvert, in metres.
+const OPEN_MIN_M: f64 = 6.0;
+
 /// The cosine of the most a road may turn at a node and still go straight on (60 degrees).
 const THROUGH_COS: f64 = 0.5;
 
@@ -199,7 +202,7 @@ pub fn leave_out(
         }
     }
     for spans in out.spans.values_mut() {
-        join_spans(spans, Some(2.0 * CROSSING_REACH_MAX_M));
+        join_spans(spans, Some(2.0 * CROSSING_REACH_MAX_M), OPEN_MIN_M);
     }
     // a road past the cap of a chain of crossings is not dug through: it keeps the water under itself out
     let beyond: Vec<(String, ReachSpan)> = own
@@ -229,7 +232,7 @@ pub fn leave_out(
         }
     }
     for spans in out.spans.values_mut() {
-        join_spans(spans, None);
+        join_spans(spans, None, 0.01);
     }
     out
 }
@@ -519,8 +522,9 @@ fn heading_from(points: &[Pt], from_start: bool, reach_m: f64) -> Option<Pt> {
 }
 
 /// Joins the spans of one reach that overlap or touch, each kind apart. With `cap_m` a joined span reaches at most
-/// that far from where it starts: what crossings beyond it would take stays water.
-fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>) {
+/// that far from where it starts: what crossings beyond it would take stays water. Spans a culvert leaves less than `open_m`
+/// of water between are one as well.
+fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>, open_m: f64) {
     spans.retain(|s| s.from_m.is_finite() && s.to_m.is_finite() && s.from_m <= s.to_m);
     spans.sort_by(|a, b| {
         (a.kind == SpanKind::Ford)
@@ -534,7 +538,15 @@ fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>) {
     let bits = |&((ax, ay), (bx, by)): &(Pt, Pt)| [ax, ay, bx, by].map(f64::to_bits);
     for mut next in spans.drain(..) {
         match out.last_mut() {
-            Some(last) if last.kind == next.kind && next.from_m <= reached + 0.01 => {
+            Some(last)
+                if last.kind == next.kind
+                    && next.from_m
+                        <= reached
+                            + match next.kind {
+                                SpanKind::LeftOut => open_m,
+                                SpanKind::Ford => 0.01,
+                            } =>
+            {
                 reached = reached.max(next.to_m);
                 let end = cap_m.map_or(f64::INFINITY, |cap| last.from_m + cap);
                 if next.from_m > end {

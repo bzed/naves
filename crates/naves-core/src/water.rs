@@ -23,6 +23,7 @@ pub mod network;
 pub mod openings;
 pub mod passages;
 pub mod pieces;
+pub mod pipes;
 pub mod spurs;
 pub mod stands;
 pub mod wet;

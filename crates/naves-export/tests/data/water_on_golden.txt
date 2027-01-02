@@ -188,10 +188,33 @@ water/osm/way/405/38 dz\water\ponds\lake_50x50.p3d 885.742 430.664 499.900 0.000
 water/osm/way/405/39 dz\water\ponds\lake_50x50.p3d 887.695 430.664 499.900 0.000 0.000 0.041
 water/osm/way/405/40 dz\water\ponds\lake_50x50.p3d 889.648 430.664 499.900 0.000 0.000 0.041
 water/osm/way/405/41 dz\water\ponds\lake_50x50.p3d 891.602 430.664 499.900 0.000 0.000 0.041
-culvert/mouth/407#0/0 dz\structures\industrial\misc\misc_concretepipe.p3d 249.706 512.848 499.192 -178.503 0.000 0.488
-culvert/mouth/407#0/1 dz\structures\industrial\misc\misc_concretepipe.p3d 249.667 511.366 499.192 -178.503 0.000 0.488
-culvert/mouth/407#0/2 dz\structures\industrial\misc\misc_concretepipe.p3d 249.344 498.986 499.192 1.497 0.000 0.488
-culvert/mouth/407#0/3 dz\structures\industrial\misc\misc_concretepipe.p3d 249.382 500.468 499.192 1.497 0.000 0.488
+culvert/10:50-51/0 dz\structures\industrial\misc\misc_concretepipe.p3d 249.722 513.454 499.001 -178.503 0.000 0.407
+culvert/10:50-51/1 dz\structures\industrial\misc\misc_concretepipe.p3d 249.689 512.219 499.001 -178.503 0.000 0.407
+culvert/10:50-51/2 dz\structures\industrial\misc\misc_concretepipe.p3d 249.657 510.983 499.001 -178.503 0.000 0.407
+culvert/10:50-51/3 dz\structures\industrial\misc\misc_concretepipe.p3d 249.625 509.748 499.001 -178.503 0.000 0.407
+culvert/10:50-51/4 dz\structures\industrial\misc\misc_concretepipe.p3d 249.593 508.512 499.001 -178.503 0.000 0.407
+culvert/10:50-51/5 dz\structures\industrial\misc\misc_concretepipe.p3d 249.560 507.277 499.001 -178.503 0.000 0.407
+culvert/10:50-51/6 dz\structures\industrial\misc\misc_concretepipe.p3d 249.528 506.042 499.001 -178.503 0.000 0.407
+culvert/10:50-51/7 dz\structures\industrial\misc\misc_concretepipe.p3d 249.496 504.806 499.001 -178.503 0.000 0.407
+culvert/10:50-51/8 dz\structures\industrial\misc\misc_concretepipe.p3d 249.463 503.571 499.001 -178.503 0.000 0.407
+culvert/10:50-51/9 dz\structures\industrial\misc\misc_concretepipe.p3d 249.431 502.336 499.001 -178.503 0.000 0.407
+culvert/10:50-51/10 dz\structures\industrial\misc\misc_concretepipe.p3d 249.399 501.100 499.001 -178.503 0.000 0.407
+culvert/10:50-51/11 dz\structures\industrial\misc\misc_concretepipe.p3d 249.367 499.865 499.001 -178.503 0.000 0.407
+culvert/10:50-51/12 dz\structures\industrial\misc\misc_concretepipe.p3d 249.334 498.630 499.001 -178.503 0.000 0.407
+culvert/10:50-51/13 dz\structures\industrial\misc\misc_concretepipe.p3d 350.998 552.559 500.206 -178.504 0.000 0.940
+culvert/10:50-51/14 dz\structures\industrial\misc\misc_concretepipe.p3d 350.923 549.703 500.206 -178.504 0.000 0.940
+culvert/10:50-51/15 dz\structures\industrial\misc\misc_concretepipe.p3d 350.849 546.847 500.206 -178.504 0.000 0.940
+culvert/10:50-51/16 dz\structures\industrial\misc\misc_concretepipe.p3d 350.774 543.990 500.206 -178.504 0.000 0.940
+culvert/10:50-51/17 dz\structures\industrial\misc\misc_concretepipe.p3d 350.699 541.134 500.206 -178.504 0.000 0.940
+culvert/10:50-51/18 dz\structures\industrial\misc\misc_concretepipe.p3d 350.625 538.278 500.206 -178.504 0.000 0.940
+culvert/10:50-51/19 dz\structures\industrial\misc\misc_concretepipe.p3d 350.550 535.422 500.206 -178.504 0.000 0.940
+culvert/10:50-51/20 dz\structures\industrial\misc\misc_concretepipe.p3d 348.903 472.342 499.645 -178.504 0.000 0.936
+culvert/10:50-51/21 dz\structures\industrial\misc\misc_concretepipe.p3d 348.829 469.499 499.645 -178.504 0.000 0.936
+culvert/10:50-51/22 dz\structures\industrial\misc\misc_concretepipe.p3d 348.754 466.655 499.645 -178.504 0.000 0.936
+culvert/10:50-51/23 dz\structures\industrial\misc\misc_concretepipe.p3d 348.680 463.811 499.645 -178.504 0.000 0.936
+culvert/10:50-51/24 dz\structures\industrial\misc\misc_concretepipe.p3d 348.606 460.967 499.645 -178.504 0.000 0.936
+culvert/10:50-51/25 dz\structures\industrial\misc\misc_concretepipe.p3d 348.532 458.124 499.645 -178.504 0.000 0.936
+culvert/10:50-51/26 dz\structures\industrial\misc\misc_concretepipe.p3d 348.457 455.280 499.645 -178.504 0.000 0.936
 RailGap rail_gap railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept
 RailGap rail_gap railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept
 RailInWater rail_in_water the railway 20:60-61 lies 0.27 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water

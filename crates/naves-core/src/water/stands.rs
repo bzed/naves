@@ -94,23 +94,58 @@ pub fn stands_of_lots(areas: &[AreaPatch], base: &Heightmap) -> Vec<Stand> {
     out
 }
 
+/// What stands at a place of [`Built`].
+struct Over {
+    height_m: f64,
+    half_m: f64,
+    /// The unit heading of the line it is a place of, where it is one of a line.
+    heading: Option<Pt>,
+}
+
+impl Over {
+    /// Whether the surface beside the place `at`, and not that of another place up or down its line, lies over `p`.
+    fn lies_over(&self, at: Pt, p: Pt) -> bool {
+        const BESIDE_M: f64 = 0.5;
+        let (dx, dy) = (p.0 - at.0, p.1 - at.1);
+        let apart = dx.hypot(dy);
+        // the places of a line are a metre apart, and fan out on the outer side of a bend
+        let abeam = self
+            .heading
+            .is_none_or(|(hx, hy)| (dx * hx + dy * hy).abs() <= 0.75 + 0.1 * apart);
+        apart <= self.half_m + BESIDE_M && abeam
+    }
+}
+
 /// The places the built roads, tracks and lots stand at, as a lookup by place.
 pub struct Built {
-    /// The height and the half width of the stand at each place.
-    tree: RTree<GeomWithData<[f64; 2], (f64, f64)>>,
+    tree: RTree<GeomWithData<[f64; 2], Over>>,
 }
 
 impl Built {
-    /// The lookup of `stands`.
+    /// The lookup of `stands`: places that follow each other a metre or so apart are one line.
     #[must_use]
     pub fn of(stands: &[Stand]) -> Built {
+        const ONE_LINE_M: f64 = 1.5;
+        let heading = |a: &Stand, b: &Stand| {
+            let (dx, dy) = (b.at.0 - a.at.0, b.at.1 - a.at.1);
+            let apart = dx.hypot(dy);
+            (apart > 1e-3 && apart <= ONE_LINE_M).then_some((dx / apart, dy / apart))
+        };
+        let places = stands.iter().enumerate().map(|(index, s)| {
+            let next = stands.get(index + 1).and_then(|next| heading(s, next));
+            let last = index
+                .checked_sub(1)
+                .and_then(|last| stands.get(last))
+                .and_then(|last| heading(last, s));
+            let over = Over {
+                height_m: s.height_m,
+                half_m: s.half_m,
+                heading: next.or(last),
+            };
+            GeomWithData::new([s.at.0, s.at.1], over)
+        });
         Built {
-            tree: RTree::bulk_load(
-                stands
-                    .iter()
-                    .map(|s| GeomWithData::new([s.at.0, s.at.1], (s.height_m, s.half_m)))
-                    .collect(),
-            ),
+            tree: RTree::bulk_load(places.collect()),
         }
     }
 
@@ -119,21 +154,20 @@ impl Built {
     pub fn near(&self, p: Pt, reach_m: f64) -> Option<f64> {
         let near = self.tree.nearest_neighbor([p.0, p.1])?;
         let &[x, y] = near.geom();
-        ((x - p.0).hypot(y - p.1) <= reach_m).then_some(near.data.0)
+        ((x - p.0).hypot(y - p.1) <= reach_m).then_some(near.data.height_m)
     }
 
     /// The lowest height of the roads, tracks and lots that lie over `p`, half a metre beside them included.
     #[must_use]
     pub fn over(&self, p: Pt) -> Option<f64> {
-        const BESIDE_M: f64 = 0.5;
         const WIDEST_M: f64 = 12.0;
         self.tree
             .locate_within_distance([p.0, p.1], WIDEST_M * WIDEST_M)
             .filter(|stand| {
                 let &[x, y] = stand.geom();
-                (x - p.0).hypot(y - p.1) <= stand.data.1 + BESIDE_M
+                stand.data.lies_over((x, y), p)
             })
-            .map(|stand| stand.data.0)
+            .map(|stand| stand.data.height_m)
             .reduce(f64::min)
     }
 }

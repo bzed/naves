@@ -481,6 +481,24 @@ fn two_roads_close_together_over_one_stream_join_their_spans() {
 }
 
 #[test]
+fn a_stream_is_open_between_two_roads_only_where_six_metres_of_it_are() {
+    let spans = |second: f64| {
+        let map = Map::new(vec![
+            eastward(WaterClass::Stream),
+            northward(2, 200.0),
+            northward(3, second),
+        ]);
+        map.left_out().spans["1#0"].clone()
+    };
+    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    let taken = map.graph.stretches[0].family.width_m() + 4.0;
+    assert_eq!(spans(200.0 + taken + 5.0).len(), 1);
+    let open = spans(200.0 + taken + 7.0);
+    assert_eq!(open.len(), 2, "{open:?}");
+    assert!((open[1].from_m - open[0].to_m - 7.0).abs() <= 0.6);
+}
+
+#[test]
 fn a_road_that_zigzags_on_a_stream_leaves_water_between_its_crossings() {
     let zigzag: Vec<(i64, Pt)> = (0_i64..13)
         .map(|i| {

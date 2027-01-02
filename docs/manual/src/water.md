@@ -141,10 +141,16 @@ not held down to the water beside it, so that the fill stands high enough for th
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
 
-The terrain has no holes, so at a culvert the water ends at the fill. Where a stream under 8 m runs into a fill that
-stands high and steep enough over the water, a concrete pipe 0.8 to 1.6 m wide sticks out of the fill there and has the
-stream in its lower part, and so it does on the other side. A lower or a flatter fill has no pipe: the stream ends under its bank.
-Where the ground closes a river, it gets such pipes too, against a flatter bank as well, up to four one behind the other where the bank covers them.
+The terrain has no holes, so at a culvert the ground of the road closes the bed. **The water goes on through a row of
+concrete pipes**, under every road, track and railway that crosses a stream or a creek, with or without a bridge in
+OpenStreetMap. The row lies on the bed from one side to the other and shows half a metre at each mouth. It is 1 to 2.5 m wide, as wide
+as half a metre of ground under the road allows. Up to 24 m it is straight, a longer one follows the water, and of one longer than 80 m only 20 m
+behind each mouth are laid, since nobody sees the rest. Where another road beside the water keeps it closed, the row goes on through that too, up to 40 m.
+Between two roads close together the stream is open where at least 6 m of its bed are; where less is, one row leads it under both. A stream that
+joins another one under a road gets a row of its own. Where the bed lies too close under the road there is no pipe (`water_crossing_closed`).
+
+Where the ground closes a river, or a `tunnel=culvert` run has no road on it, a pipe 0.8 to 1.6 m wide sticks out of the fill on either side if
+the fill is high and steep enough, up to four one behind the other at a river where the bank covers them.
 
 The bed under a bridge goes up to its deck. Where that takes the ground from under the road at the end of the deck, the
 ground is raised to the road again, but not over another road. What stays open is a `bridge_end_hole`.
@@ -157,7 +163,7 @@ Where all this finds no way the river stays closed, with a pipe on either side w
 A finer terrain has fewer of them.
 
 The pipes and the slabs can be moved, turned, replaced and deleted like any object
-([Changing what the build made](gui.md#changing-what-the-build-made)). They keep the height they were laid at. The ground is dug
+([Changing what the build made](gui.md#changing-what-the-build-made)). They keep the height they were laid at, and a pipe its slope. The ground is dug
 all the same: without its slab the road has a hole there, which `bridge_end_hole` tells.
 
 ## Room for roads and railways

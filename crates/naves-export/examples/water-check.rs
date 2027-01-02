@@ -58,6 +58,10 @@ const STEP_M: f64 = 0.5;
 /// How far from a crossing its dry metres are read, in metres.
 const WALK_MAX_M: f64 = 80.0;
 
+/// How far beside the water's line a pipe may lie that leads it, in metres: a row goes straight where the water bends under a
+/// road.
+const ASIDE_M: f64 = 4.0;
+
 /// How far outside the end of a pipe the ground is read, in metres.
 const MOUTH_OUT_M: f64 = 0.4;
 
@@ -68,8 +72,10 @@ struct LaidPipe {
     axis: Pt,
     half_length: f64,
     half_width: f64,
+    /// Its lowest line and its top in the middle, and how much they rise for every metre along its axis.
     bottom: f64,
     top: f64,
+    rise: f64,
 }
 
 impl LaidPipe {
@@ -83,8 +89,22 @@ impl LaidPipe {
     }
 
     fn holds(&self, p: Pt, slack: f64) -> bool {
+        self.goes_by(p, slack, slack)
+    }
+
+    /// Whether it lies at `p`, `slack` metres longer and `aside` metres wider than it is.
+    fn goes_by(&self, p: Pt, slack: f64, aside: f64) -> bool {
         let (along, across) = self.along_across(p);
-        along.abs() <= self.half_length + slack && across <= self.half_width + slack
+        along.abs() <= self.half_length + slack && across <= self.half_width + aside
+    }
+
+    /// The height of its middle line next to `p`.
+    fn middle_at(&self, p: Pt) -> f64 {
+        let along = self
+            .along_across(p)
+            .0
+            .clamp(-self.half_length, self.half_length);
+        f64::midpoint(self.bottom, self.top) + self.rise * along
     }
 
     /// Its two ends, `out` metres outside.
@@ -103,22 +123,23 @@ fn laid_pipes(built: &Generated, pipe: &Pipe) -> Vec<LaidPipe> {
     built
         .objects
         .iter()
-        .zip(&built.heights)
+        .zip(built.heights.iter().zip(&built.pitches))
         .filter(|(o, _)| o.id.as_ref().is_some_and(|id| id.preset == PIPE_PRESET))
-        .map(|(o, height)| {
+        .map(|(o, (height, pitch))| {
             let along = if pipe.axis_x {
                 o.yaw + std::f64::consts::FRAC_PI_2
             } else {
                 o.yaw
             };
-            let bottom = f64::from(*height) + pipe.bottom * o.scale;
+            let bottom = f64::from(*height) + pipe.bottom * o.scale / pitch.cos();
             LaidPipe {
                 middle: (o.x, o.y),
                 axis: along.sin_cos(),
-                half_length: pipe.length * o.scale / 2.0,
+                half_length: pipe.length * o.scale / 2.0 * pitch.cos(),
                 half_width: pipe.diameter * o.scale / 2.0,
                 bottom,
-                top: bottom + pipe.diameter * o.scale,
+                top: bottom + pipe.diameter * o.scale / pitch.cos(),
+                rise: pitch.tan(),
             }
         })
         .collect()
@@ -164,7 +185,7 @@ fn measure<'a>(
             apart <= WALK_MAX_M
         })
         .collect();
-    let led = |p: Pt| near.iter().any(|pipe| pipe.holds(p, 0.5));
+    let led = |p: Pt| near.iter().any(|pipe| pipe.goes_by(p, 0.5, ASIDE_M));
     let normal = {
         let (a, b) = (
             point_along(&reach.points, crossing.along_m - 0.5),
@@ -181,7 +202,9 @@ fn measure<'a>(
                 .is_some_and(|(surface, _)| surface - ground.sample_game(q.0, q.1) > SEEN_M)
         })
     };
-    let through = near.iter().any(|pipe| pipe.holds(crossing.at, 0.3));
+    let through = near
+        .iter()
+        .any(|pipe| pipe.goes_by(crossing.at, 0.3, ASIDE_M));
     let (mut dry_m, mut any) = (0.0, through);
     for way in [-1.0, 1.0] {
         let mut out = STEP_M / 2.0;
@@ -204,7 +227,7 @@ fn measure<'a>(
     // the ends of the row of pipes: those that no other pipe goes on from
     let row: Vec<&&LaidPipe> = near
         .iter()
-        .filter(|pipe| pipe.holds(crossing.at, 0.3))
+        .filter(|pipe| pipe.goes_by(crossing.at, 0.3, ASIDE_M))
         .collect();
     let mut row_of: Vec<&LaidPipe> = row.into_iter().copied().collect();
     loop {
@@ -212,7 +235,7 @@ fn measure<'a>(
             !row_of.iter().any(|have| std::ptr::eq(*have, *pipe))
                 && row_of.iter().any(|have| {
                     have.ends(0.2).iter().any(|end| pipe.holds(*end, 0.2))
-                        && (have.bottom - pipe.bottom).abs() < 1.0
+                        && (have.middle_at(pipe.middle) - pipe.middle_at(have.middle)).abs() < 1.0
                 })
         });
         match next {
@@ -226,7 +249,7 @@ fn measure<'a>(
                 row_of
                     .iter()
                     .any(|other| !std::ptr::eq(*other, *pipe) && other.holds(end, 0.1))
-                    || ground.sample_game(end.0, end.1) < f64::midpoint(pipe.bottom, pipe.top)
+                    || ground.sample_game(end.0, end.1) < pipe.middle_at(end)
             })
         });
     Measured {

@@ -451,10 +451,10 @@ ends is less than the finding says. An arch bridge needs much room under its dec
 above the banks, its ends may not be met by the ground (see `bridge_buried` and `road_misses_terrain`).
 
 At a culvert the bed and the water pieces stop half the road's width plus 2 m from its line (half the rail bed's for a
-railway), at most 40 m along the water from the crossing, and the ground there is left as it was; no pipe is placed,
-except under an OpenStreetMap bridge that becomes one. Further along the water than two cells from that stretch only the
+railway), at most 40 m along the water from the crossing, and the ground there is left as it was; a row of concrete
+pipes leads the water through ([Crossings](water.md#crossings)). Further along the water than two cells from that stretch only the
 ground under the road itself is kept from the bed, and a road or a path that leaves the road at a node to run beside the
-water takes nothing of it. Where several roads or railways cross close together, the stretches of one water join, but
+water takes nothing of it. Where several roads or railways cross close together, the stretches of one water join where less than 6 m of bed would be open between them, but
 never to more than 80 m from where the first one starts; what lies beyond stays water, except under the road
 or railway itself at each of its crossings, so that none is dug through. No bed of another reach is dug into the channel the culvert covers. A railway never fords, an abandoned line gets no bridge, a tunnel
 and a place inside a lake cross nothing. The progress output counts the crossings of each kind. In the grid height
@@ -1243,7 +1243,8 @@ an error. Water under a bridge keeps it a bridge whatever its height, and so doe
 A road tagged as a bridge crosses only small water (a stream, ditch or drain of at most 2.5 m) and its line stands
 less than **6 m** above the original ground at the water; there is no lower limit, a bridge level with the ground
 counts. It is not built as a bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is
-wide, the number is in the message) carry the water under it. The terrain is not cut for them: a pipe is scaled down
+wide, the number is in the message) carry the water under it. With the water on its map they lie in a row on the bed of the stream
+([Crossings](water.md#crossings)). Without it the terrain is not cut for them: a pipe is scaled down
 to the room under the road (never narrower than the stream), and the message then adds the scale ("... with 5 culvert
 pipes at scale 0.80"). A pipe is placed only where it shows: its top must stand at least 0.3 m above the stream's
 ground. Where it would lie buried (a bridge level with the ground or only a little above it, which the flat elevation

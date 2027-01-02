@@ -27,6 +27,8 @@ pub struct PlacedPipe {
     /// stands lower, so that the pipe's top stays [`COVER_M`] under it) less the pipe's bottom above its origin,
     /// scaled.
     pub height: f64,
+    /// How far its heading points up, in radians: a pipe on a bed that falls along its heading leans down.
+    pub pitch: f64,
 }
 
 /// The rotation, clockwise from north, that lays the axis of `pipe` along `heading` (east, north).
@@ -86,6 +88,7 @@ fn crossing_pipes(
                     scale: crossing.scale,
                 },
                 height,
+                pitch: 0.0,
             }
         })
         .collect()

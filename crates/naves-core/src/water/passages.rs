@@ -26,7 +26,9 @@ use crate::corridor::{BankTie, Pt, TieEnd};
 use crate::railgraph::nearest_on_segment;
 use crate::water::BANK_FREEBOARD_M;
 use crate::water::beds::WATER_TIE_ABOVE_M;
-use crate::water::crossings::{CrossingKind, Part, Passage, WaterCrossing, distance_to_line};
+use crate::water::crossings::{
+    CROSSING_REACH_MAX_M, CrossingKind, Part, Passage, WaterCrossing, distance_to_line,
+};
 use crate::water::levels::{Levels, arriving_at};
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
 use crate::water::stands::{Built, Stand};
@@ -137,12 +139,38 @@ fn under_road(passage: &Passage, part: &Part, reach: &Reach) -> Vec<(f64, Pt)> {
 
 /// The places of `part` under the road of `passage` where the road is built, in metres along its reach, with how high it
 /// stands there. They are read one by one: a road that runs down beside the water is lower where the water is lower.
+///
+/// What else is built over the water there counts too, and as far up and down the water as it goes on without a gap, no
+/// further than [`CROSSING_REACH_MAX_M`]: the pipe lies under all of it.
 fn road_over(passage: &Passage, part: &Part, reach: &Reach, built: &Built) -> Vec<(f64, f64)> {
     let reach_m = passage.half_m + BUILT_ASIDE_M;
-    under_road(passage, part, reach)
+    let mut out: Vec<(f64, f64)> = under_road(passage, part, reach)
         .into_iter()
         .filter_map(|(along, p)| Some((along, built.near(p, reach_m)?)))
-        .collect()
+        .collect();
+    let over = |along: f64| {
+        let height = built.over(crate::rail::point_along(&reach.points, along))?;
+        Some((along, height))
+    };
+    let steps = |from: f64| std::iter::successors(Some(from), |at| Some(at + STEP_M));
+    out.extend(
+        steps(part.from_m)
+            .take_while(|at| *at < part.to_m)
+            .filter_map(over),
+    );
+    let down = (part.to_m + CROSSING_REACH_MAX_M).min(reach.length_m());
+    let up = (part.from_m - CROSSING_REACH_MAX_M).max(0.0);
+    out.extend(
+        steps(part.to_m)
+            .take_while(|at| *at <= down)
+            .map_while(over),
+    );
+    out.extend(
+        steps(-part.from_m)
+            .take_while(|at| -*at >= up)
+            .map_while(|at| over(-at)),
+    );
+    out
 }
 
 /// The lowest of `road` from `from` to `to` metres along the water, else the height at the place next to them.
@@ -287,11 +315,16 @@ pub fn pipe_caps(
             let floor = held_by(&reaches, first, reach).map_or(f64::NEG_INFINITY, |held| held.0);
             // the knots on either side of the ends count too, so that the line between them lies low enough
             let knots = lowered.knots(&part.reach);
+            let places = || road.iter().map(|&(along, _)| along);
+            let (from_m, to_m) = (
+                places().fold(part.from_m, f64::min),
+                places().fold(part.to_m, f64::max),
+            );
             let from = knots
-                .partition_point(|&(at, _)| at <= part.from_m)
+                .partition_point(|&(at, _)| at <= from_m)
                 .saturating_sub(1);
             let to = knots
-                .partition_point(|&(at, _)| at < part.to_m)
+                .partition_point(|&(at, _)| at < to_m)
                 .min(knots.len().saturating_sub(1));
             let mut first_top = None;
             for knot in from..=to {

@@ -52,7 +52,8 @@ call]**. An ordinary stream's bed lies 0.9 m under the ground, so most crossings
 1. **Cap.** Every culvert crossing puts a cap on the bank top of its reach over the whole span the road takes:
    road height − cover − pipe + channel depth. The water may go down `CROSSING_LOWER_MAX_M = 4.0` **[my call]** for it,
    not only 2 m, because a mapped crossing is where the water really passes. Road and bed are read place by place:
-   a road that falls beside the water asks at each place for its own height, not everywhere for its lowest.
+   a road that falls beside the water asks at each place for its own height, not everywhere for its lowest. What is built
+   over the water beside the span counts as well, as far as it goes on without a gap (at most 40 m): the pipe lies under it.
    It does not go under the lake or the larger water the stream flows into: a level never rises on its way, so a side
    stream taken under its river would pull the river down with it.
 2. **Upstream** the bed stays as low for 4 m from the span's edge, where the road's own slope comes down, and then the
@@ -76,13 +77,22 @@ built, no more from the terrain under the bridge line:
 
 - bottom on the bed, top at least `COVER_M` under the road, diameter from `PIPE_MIN_M` to the model's own, as large as fits;
 - along the water's line through the crossing, from bed to bed: the row of pipes covers the whole left-out span and
-  shows 0.5 m at each mouth. A bend of more than 20° inside the span uses the chord;
-- the ground at the mouths is the bed, and the vertices over the pipe belong to the road and its slope;
+  shows 0.5 m at each mouth. A row of at most 24 m is one chord, a longer one goes in straight legs that stay within 1 m of
+  the line. Of a row longer than 80 m only 20 m behind each mouth are laid;
+- a mouth is where the finished ground has come down to the middle of the smallest pipe. Where a road beside the water keeps
+  the ground closed, the row goes on for up to 40 m outside the span, also over a node into the next reach, and ends
+  before a road that leaves it no room. Each arm that joins under a road has a row of its own;
+- the ground at the mouths is the bed (the pipe lies on the ground where that was dug lower), and the vertices over the
+  pipe belong to the road and its slope;
 - the water piece reaches into the mouth, so no gap shows between water and pipe.
 
 The span is as short as the road allows: the road's half width, its shoulder and the slope down to the bed.
 Two crossings closer than 12 m to each other share one pipe row only when no open bed of at least 6 m fits between;
-**otherwise the stream is open between them** (the 60 m hole at 5260/5100).
+**otherwise the stream is open between them** (the 60 m hole at 5260/5100). That is decided twice: by the spans before the
+ground is made, and by the finished ground, since the slopes of two high fills can meet over a bed that had 6 m on the plan.
+At 5260/5100 they do (two roads 33 m apart, 5 to 10 m over the bed), so one row goes under both.
+
+The mouth pipes that were there before stay where the ground closes a river and at a `tunnel=culvert` run without a road.
 
 ### 3. The main stream keeps its bridge **(maintainer)**
 

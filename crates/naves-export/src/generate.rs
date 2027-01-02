@@ -1884,6 +1884,7 @@ fn water_plan(
         crossings: Vec::new(),
         spans: BTreeMap::new(),
         passages: Vec::new(),
+        stands: Vec::new(),
         fords: Vec::new(),
         beds: None,
         crossing_counts: CrossingsReport::default(),
@@ -1988,12 +1989,20 @@ fn lower_under_roads(
     plan.findings.extend(dry);
 }
 
-/// The `water_crossing_closed` findings: the culvert crossings of `plan` whose bed lies too close under the road or the track
-/// as built (`strips`) for a pipe, with the height that is missing and what is in the way.
-fn closed_crossing_findings(plan: &WaterPlan, strips: &[RoadStrip]) -> Vec<Violation> {
+/// Gives `plan` what is built over its water, the `strips` of the roads and tracks and the `lots` on `base`, with the
+/// `water_crossing_closed` findings: the culvert crossings whose bed lies too close under it for a pipe, with the height
+/// that is missing and what is in the way.
+fn build_over_water(
+    plan: &mut WaterPlan,
+    strips: &[RoadStrip],
+    lots: &[AreaPatch],
+    base: &Heightmap,
+) {
     use naves_core::water::passages::{CROSSING_LOWER_MAX_M, Cause, closed};
-    let stands = naves_core::water::stands::stands_of_strips(strips);
-    closed(&plan.network, &plan.levels, &plan.passages, &stands)
+    use naves_core::water::stands::{stands_of_lots, stands_of_strips};
+    plan.stands = stands_of_strips(strips);
+    plan.stands.extend(stands_of_lots(lots, base));
+    let found: Vec<Violation> = closed(&plan.network, &plan.levels, &plan.passages, &plan.stands)
         .into_iter()
         .map(|found| {
             let crossing = &found.crossing;
@@ -2017,12 +2026,13 @@ fn closed_crossing_findings(plan: &WaterPlan, strips: &[RoadStrip]) -> Vec<Viola
                 rule: Rule::WaterCrossingClosed,
                 at: crossing.at,
                 message: format!(
-                    "The {what} {} leaves no room for a pipe over {}: {:.1} m of height are missing; {why}",
+                    "The {what} {} leaves no room for a pipe on the bed of {}: {:.1} m of height are missing; {why}",
                     crossing.line, crossing.reach, found.missing_m
                 ),
             }
         })
-        .collect()
+        .collect();
+    plan.findings.extend(found);
 }
 
 /// Classifies the crossings of the roads of `graph` and the rails of `rails` with the water of `plan` (water plan Task
@@ -3188,15 +3198,67 @@ fn edit_laid_last(
     }
 }
 
+/// The rows of pipes that lead the water of the plan of `roads` under its roads and tracks
+/// ([`naves_core::water::pipes`]) on the finished `ground`; `sheets` is the water that is laid.
+fn water_pipes(
+    roads: &Roads,
+    sheets: &[naves_core::water::wet::WaterSheet],
+    ground: &Heightmap,
+) -> Vec<naves_core::water::pipes::PipeRow> {
+    let (Some(plan), Some(pipe)) = (
+        roads.water.as_ref(),
+        roads.catalog.as_ref().and_then(|catalog| catalog.pipe()),
+    ) else {
+        return Vec::new();
+    };
+    let water = naves_core::water::wet::Sheets::of(sheets);
+    naves_core::water::pipes::pipe_rows(
+        &plan.network,
+        &plan.levels,
+        &plan.passages,
+        &plan.spans,
+        pipe,
+        &naves_core::water::stands::Built::of(&plan.stands),
+        &|p| ground.sample_game(p.0, p.1),
+        &|p| {
+            water
+                .at(p)
+                .is_some_and(|(surface, _)| surface > ground.sample_game(p.0, p.1))
+        },
+    )
+}
+
+/// The bridges among `fits` that the water of `plan` does not go under in a row of pipes of its own: the others get the
+/// pipes the bridge was fitted with.
+fn culverts_without_water(
+    fits: &[naves_core::bridgekind::BridgeFit],
+    plan: Option<&WaterPlan>,
+) -> Vec<naves_core::bridgekind::BridgeFit> {
+    let crossed: BTreeSet<&str> = plan
+        .into_iter()
+        .flat_map(|plan| &plan.passages)
+        .map(|passage| passage.crossing.line.as_str())
+        .collect();
+    fits.iter()
+        .filter(|fit| {
+            let mut names = fit.stretches.iter().chain([&fit.stretch]);
+            !names.any(|name| crossed.contains(name.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
 /// How long a stretch of a river without water has to be to be told and to get pipes, in metres: less is a narrow place.
 const CLOSED_TOLD_M: f64 = 2.0;
 
 /// The pipes where the water of the streams and rivers runs into the ground of a road and out again
 /// ([`naves_core::water::mouths`]) on the finished `ground`, beside the `culverts` that are laid already, and the places
-/// where the ground closes a river over more than [`CLOSED_TOLD_M`]. `sheets` is the water that is laid.
+/// where the ground closes a river over more than [`CLOSED_TOLD_M`]. `sheets` is the water that is laid and `taken` the parts
+/// of the water that go through a row of pipes.
 fn water_mouths(
     roads: &Roads,
     sheets: &[naves_core::water::wet::WaterSheet],
+    taken: &[naves_core::water::crossings::Part],
     culverts: &[naves_core::culvert::PlacedPipe],
     ground: &Heightmap,
 ) -> (
@@ -3233,6 +3295,11 @@ fn water_mouths(
             .entry(place.reach.clone())
             .or_default()
             .push(ReachSpan::left_out(place.from_m, place.to_m));
+    }
+    for part in taken {
+        if let Some(spans) = spans.get_mut(&part.reach) {
+            spans.retain(|span| span.to_m < part.from_m || span.from_m > part.to_m);
+        }
     }
     let laid: Vec<(f64, f64)> = culverts.iter().map(|p| (p.object.x, p.object.y)).collect();
     let pipes = roads
@@ -4647,6 +4714,8 @@ pub struct WaterPlan {
     /// The culvert crossings, whose water goes through a pipe under the road or the track
     /// ([`naves_core::water::passages`]).
     pub passages: Vec<naves_core::water::crossings::Passage>,
+    /// Where the roads, tracks and lots stand as they are built: what the pipes lie under.
+    pub stands: Vec<naves_core::water::stands::Stand>,
     /// The fords, which the height solves tie the road to.
     pub fords: Vec<naves_core::water::crossings::FordZone>,
     /// The waterways and their points, as in [`WaterIn::features`].
@@ -9834,8 +9903,7 @@ fn place_roads(
         roads.water = dug.plan;
         if let Some(plan) = roads.water.as_mut() {
             plan.findings.extend(under.into_iter().flatten());
-            let closed = closed_crossing_findings(plan, &tracks_alone);
-            plan.findings.extend(closed);
+            build_over_water(plan, &tracks_alone, &[], base);
         }
         return Ok(roads);
     }
@@ -10131,8 +10199,7 @@ fn place_roads(
         if let Some(track) = rail_track.as_ref() {
             strips.extend(track.bed_strips(&track.strips, true));
         }
-        let closed = closed_crossing_findings(plan, &strips);
-        plan.findings.extend(closed);
+        build_over_water(plan, &strips, &lot_patches, base);
         if let Some(track) = rail_track.as_ref() {
             let tracks = tracks_per_stretch(features);
             let beside = rail_beside_water_findings(track, plan, &catalog, &tracks);
@@ -12289,16 +12356,27 @@ pub(crate) fn generate_in_pool(
     // the pipes of the culverts come last, each scaled and at the height of its bottom
     // the road as built is what the pipes lie under: the finished terrain under it
     let road_at = |p: (f64, f64)| f64::from(heightmap.sample(p.0, p.1).height);
-    let pipes = pipe_objects(&roads.net.bridge_fits, &road_at);
+    let own = culverts_without_water(&roads.net.bridge_fits, roads.water.as_ref());
+    let mut pipes = pipe_objects(&own, &road_at);
+    // the water goes under the roads and the tracks in rows of pipes, from bed to bed
+    let sheets = water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets);
+    let (mut rows, mut taken) = (Vec::new(), Vec::new());
+    for row in water_pipes(&roads, sheets, &heightmap) {
+        rows.push(row.pipes.len());
+        pipes.extend(row.pipes);
+        taken.extend(row.taken);
+    }
+    if !rows.is_empty() {
+        progress(&format!(
+            "Culverts: {} rows of {} pipes lead the water under roads and tracks",
+            rows.len(),
+            rows.iter().sum::<usize>()
+        ));
+    }
     // what the build tells about its culverts follows the pipes that are laid
     let culverts_told = culvert_violations(&roads.net, &pipes);
     // and the streams run into the fill of a road through a pipe of their own, and the rivers where the ground closes them
-    let (mouths, closed) = water_mouths(
-        &roads,
-        water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets),
-        &pipes,
-        &heightmap,
-    );
+    let (mouths, closed) = water_mouths(&roads, sheets, &taken, &pipes, &heightmap);
     if !mouths.is_empty() {
         progress(&format!(
             "Culvert mouths: {} pipes where streams and rivers run into the fill of a road or a track",
@@ -12310,6 +12388,13 @@ pub(crate) fn generate_in_pool(
         .as_ref()
         .and_then(naves_core::bridgekind::panel_slab);
     let slabs = slab.map_or_else(Vec::new, |slab| apron_objects(&roads.aprons, slab));
+    let pipe_pitches: BTreeMap<ObjectId, (String, f64)> = pipes
+        .iter()
+        .filter_map(|pipe| {
+            let id = pipe.object.id.clone()?;
+            Some((id, (pipe.object.model.clone(), pipe.pitch)))
+        })
+        .collect();
     let laid_last = pipes
         .into_iter()
         .chain(mouths)
@@ -12643,6 +12728,15 @@ pub(crate) fn generate_in_pool(
             // a water piece is tilted to the water surface of its reach
             if let Some(level) = object.id.as_ref().and_then(|id| water_levels.get(id)) {
                 return level.pitch;
+            }
+            // and a pipe to its bed, but not the model the user put in its place
+            if let Some((_, pitch)) = object
+                .id
+                .as_ref()
+                .and_then(|id| pipe_pitches.get(id))
+                .filter(|(model, _)| *model == object.model)
+            {
+                return *pitch;
             }
             object
                 .id
