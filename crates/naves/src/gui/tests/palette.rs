@@ -413,7 +413,15 @@ fn kind_chips_filter_a_group() {
     assert_eq!(h.state().palette.filters.len(), 1);
     let curves = pieces.iter().filter(|i| i.tags == ["Curve"]).count();
     let count = format!("({curves})");
-    assert!(h.query_by_label(&count).is_some(), "the count follows");
+    // the count is the one in the row of the group's own header: another group may hold as many
+    let row = h.get_by_label("Pieces, asphalt").rect();
+    assert!(
+        h.query_all_by_label(&count).any(|node| {
+            let rect = node.rect();
+            rect.center().y >= row.top() && rect.center().y <= row.bottom()
+        }),
+        "the count follows"
+    );
     // the chip again lifts the filter
     h.get_by_label("Curve").click();
     h.run_steps(3);
