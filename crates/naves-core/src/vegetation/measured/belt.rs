@@ -120,7 +120,7 @@ pub(super) struct Belt {
 }
 
 /// The index of the cell of side `cell_m` that holds `v`, of `side` cells; outside them the nearest.
-pub(super) fn cell_of(v: f64, cell_m: f64, side: usize) -> usize {
+pub(in crate::vegetation) fn cell_of(v: f64, cell_m: f64, side: usize) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -161,6 +161,27 @@ fn within(raw: &[&[u8]], radius: f64) -> Vec<bool> {
         })
         .collect();
     rows.concat()
+}
+
+/// The cover of the belt assumed above the tree line `line_m` at a place of this effective height: 30 % at the line and
+/// nothing [`ASSUMED_BELT_REAL_M`] higher, times 0.5 to 1.5 by a seeded noise; 0 for a height that is no number.
+pub(in crate::vegetation) fn assumed_cover(
+    project: &Project,
+    at: (f64, f64),
+    effective_m: f64,
+    line_m: f64,
+) -> f64 {
+    let fade = (BELT_AT_LIMIT * (1.0 - (effective_m - line_m) / ASSUMED_BELT_REAL_M))
+        .clamp(0.0, BELT_AT_LIMIT);
+    let noise = value_noise(
+        project.vegetation.seed,
+        BELT_LATTICE,
+        at,
+        BELT_WAVE_REAL_M * horizontal(&project.scale),
+    );
+    // stretched like the density noise, so that the whole range is used
+    let noise = ((noise - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
+    (fade * (0.5 + noise)).max(0.0)
 }
 
 impl MeasuredCover {
@@ -275,19 +296,17 @@ impl MeasuredCover {
         if belt.near.get(coarse).copied().unwrap_or(false) {
             return Some(mean);
         }
-        let limit = belt.limit_m?;
-        let fade = (BELT_AT_LIMIT * (1.0 - (effective_m - limit) / ASSUMED_BELT_REAL_M))
-            .clamp(0.0, BELT_AT_LIMIT);
-        let noise = value_noise(
-            project.vegetation.seed,
-            BELT_LATTICE,
-            at,
-            BELT_WAVE_REAL_M * horizontal(&project.scale),
-        );
-        // stretched like the density noise, so that the whole range is used
-        let noise = ((noise - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
         // (a height that is no number leaves the data)
-        Some(mean.max(fade * (0.5 + noise)))
+        Some(mean.max(assumed_cover(project, at, effective_m, belt.limit_m?)))
+    }
+
+    /// Whether the belt at `at` is measured: within 5000 m real of a measurement of a file with low growth.
+    pub(in crate::vegetation) fn belt_is_measured(&self, at: (f64, f64)) -> bool {
+        self.belt.as_ref().is_some_and(|belt| {
+            let coarse = cell_of(at.1, belt.near_m, belt.near_side) * belt.near_side
+                + cell_of(at.0, belt.near_m, belt.near_side);
+            belt.near.get(coarse).copied().unwrap_or(false)
+        })
     }
 
     /// The most that [`MeasuredCover::belt_cover`] gives in the box from `low` to `high`, whatever the heights there;

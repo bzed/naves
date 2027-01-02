@@ -41,6 +41,7 @@ use naves_core::vegetation::fills::{
 use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest};
 use naves_core::vegetation::measured::{MeasuredCover, tree_limit_m};
+use naves_core::vegetation::mountain::MountainGround;
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
 use naves_core::vegetation::tree_line::{TreeLineFrom, drawn_tree_line_m};
 use naves_formats::osm::OsmData;
@@ -68,6 +69,8 @@ pub struct VegetationGround {
     pub tree_line: Option<(f64, TreeLineFrom)>,
     /// The measured tree cover of the forest and the belt; `None` when the project lists no tree cover file.
     pub measured: Option<MeasuredCover>,
+    /// The drawn scrub and rock and the crests that the mountain pine follows; `None` for a map without such ground.
+    pub mountain: Option<MountainGround>,
     /// The highest measured trees, when they moved the tree line (real metres).
     pub tree_limit_m: Option<f64>,
     /// The line that the sizes of the trees follow, when it lies below the tree line of the bands (real metres).
@@ -211,6 +214,15 @@ pub fn ground_for_vegetation(
     // before the floor, which needs the moved tree line
     let (measured, tree_limit_m) = measured_cover(input, &outline)?;
     let (bands, tree_line) = bands_and_tree_line(input, &outline, tree_limit_m);
+    // the drawn scrub is that of the ground before the floor is painted
+    let mountain = MountainGround::new(
+        input.project,
+        input.heightmap,
+        input.sources,
+        input.edited,
+        &bands,
+        tree_line,
+    )?;
     let size_line_m = (Wander::of(input.project).profile == TreeLineProfile::Alpine)
         .then(|| measured.as_ref().and_then(MeasuredCover::highest_trees_m))
         .flatten()
@@ -238,6 +250,7 @@ pub fn ground_for_vegetation(
         bands,
         tree_line,
         measured,
+        mountain,
         tree_limit_m,
         size_line_m,
         earthwork_cells,
@@ -420,12 +433,11 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         .map(|m| (m.path.clone(), crown_radius(m.bbox_min, m.bbox_max)))
         .collect();
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
-    let project = fills_with_known_models(p.project, &sizes, &mut violations);
+    let project = &fills_with_known_models(p.project, &sizes, &mut violations);
     if unread {
         // the game's plants were not read, so no model can be said to be missing
         violations.clear();
     }
-    let project = &project;
     // the fills place as if nothing were kept free for the forest objects and big rocks: `Forms::clear` takes the
     // plants there away at the end, so that no other plant moves and none fills in (forest objects design 7)
     let (cleared, kept) = split_cleared(p.surroundings);
@@ -455,6 +467,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         belt_plants: belt_plants.as_ref(),
         crowns: &crowns,
         measured: p.ground.measured.as_ref(),
+        mountain: p.ground.mountain.as_ref(),
         stop: p.stop.clone(),
     };
     let (fills, placed) = filled(&input);

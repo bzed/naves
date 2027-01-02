@@ -15,12 +15,14 @@ use naves_core::osm::land_from;
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources, build_surfaces, osm_ground_polygons};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings};
-use naves_core::vegetation::bands::{Band, project_bands};
+use naves_core::vegetation::bands::{Band, project_bands, with_tree_line};
 use naves_core::vegetation::belt::{BeltPlants, split_belt};
 use naves_core::vegetation::fills::{VegetationInput, place_fills, stand_bands, vegetation_fills};
 use naves_core::vegetation::forest::{Forest, forest};
 use naves_core::vegetation::measured::MeasuredCover;
+use naves_core::vegetation::mountain::MountainGround;
 use naves_core::vegetation::tags::{Kind, Leaf, SHIPPED_TAGS, Stand, TreeTags, read_tags};
+use naves_core::vegetation::tree_line::TreeLineFrom;
 use naves_formats::osm::OsmData;
 
 pub const LAT: f64 = 47.585;
@@ -87,6 +89,7 @@ pub struct Veg {
     pub belt_plants: Option<BeltPlants>,
     pub crowns: BTreeMap<String, f64>,
     pub measured: Option<MeasuredCover>,
+    pub mountain: Option<MountainGround>,
 }
 
 /// The made-up crown radii of the tests (no game data): spruce and pine 4 m, beech 7 m, oak 10 m, every other
@@ -185,7 +188,35 @@ impl Veg {
             belt_plants,
             crowns,
             measured: None,
+            mountain: None,
         }
+    }
+
+    /// A map with the tree line `line_m`, as the build has it: the bands moved to it, the drawn ground known.
+    pub fn on_mountain(
+        p: Project,
+        code: &dyn Fn(f64, f64) -> u8,
+        osm: OsmData,
+        hm: Heightmap,
+        (line_m, from): (f64, TreeLineFrom),
+    ) -> Veg {
+        let mut v = Veg::new(p, Some(code), osm, Surroundings::default(), hm);
+        if from != TreeLineFrom::Profile {
+            v.bands = with_tree_line(&v.bands, line_m);
+        }
+        v.stand_bands = stand_bands(&v.p, &v.bands, &v.tags);
+        let land = land_from(&v.osm, v.frame.window(0.0).unwrap());
+        let ground = osm_ground_polygons(&land, v.p.climate);
+        let cover = cover(&v.p, code);
+        let sources = SurfaceSources {
+            land_cover: Some(&cover),
+            osm: Some(&land),
+            osm_ground: &ground,
+        };
+        let line = Some((line_m, from));
+        v.mountain =
+            MountainGround::new(&v.p, &v.hm, &sources, &v.surfaces, &v.bands, line).unwrap();
+        v
     }
 
     /// The belt with plants of its own: `flat` and `full` are marked bushes of *Pinus mugo* with crowns of 1.5 and
@@ -225,6 +256,7 @@ impl Veg {
             belt_plants: self.belt_plants.as_ref(),
             crowns: &self.crowns,
             measured: self.measured.as_ref(),
+            mountain: self.mountain.as_ref(),
             stop: naves_core::stop::Stop::NEVER,
         }
     }

@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
   lies above the wood that is really there. `report.json` names the line and its source (`tree_line_m`,
   `tree_line_from`), and a mountain map without a tree cover file gets a warning that `naves treecover fetch` gets the
   measured density. Your own `[[vegetation.band]]` stay as they are.
+- **Mountain pine grows where the map draws it** (alpine profile): drawn scrub from 500 m real below the tree line up is a
+  closed thicket of mountain pine instead of ordinary scrub, and where a map draws such scrub there is no other belt above
+  the trees. Without it the assumed belt keeps to grass. Thickets fill the gaps between the last trees, crests stay free,
+  and single low pines stand in the hollows above the belt. No tree stands on rock or scree of OpenStreetMap from 300 m
+  below the tree line up.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.

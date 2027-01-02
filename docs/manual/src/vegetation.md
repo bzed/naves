@@ -163,7 +163,7 @@ In a dense stand the edge keeps the needleleaved rule.
 band with broadleaved trees the scrub bushes (rose, elder, blackthorn, hawthorn, hazel) in the share of the band's
 `broadleaved` and otherwise the band's own bushes; in a conifer band the band's bushes (or the small models of its
 trees); in the dwarf-pine belt the plants of the belt (without the trees of the Kampfzone); above the last band no
-scrub bush. Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
+scrub bush. On an alpine map scrub near and above the tree line is mountain pine (see below). Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
 no part of a stand. The small trees of scrub (every sixteenth object) are the band's own trees of size 1 and 2, weighted
 by the band's species shares, so a conifer band has conifers only; above the last band with trees there are none, except
 the small Scots pines of a belt planted with the game's plants (see below), which scrub has too and which are the `1f` model at the belt's scale (`belt_pine_scale`, 1.0 by default). If a band of your
@@ -180,7 +180,7 @@ cell of an irregular grid of about 80 m real), so that neighbouring patches diff
 than one. The crowns may stand in one another, so that such a patch cannot be walked through everywhere. Over the outer 15 m real or so of
 a patch the plants get sparser, down to about one in five at its edge, so that a patch does not end in a hard line at
 bare ground. Neither the thickets nor the single trees of the Kampfzone have this factor or the thinning. They grow on grass, meadow, scrub
-and forest ground, and on rock up to a slope of 35 degrees (real mountain pine grows on limestone and scree; steeper
+and forest ground, and (except on an alpine map, see the next paragraph) on rock up to a slope of 35 degrees (real mountain pine grows on limestone and scree; steeper
 rock stays bare). They never grow on tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare
 soil, not on snow except on a cold map or with the boreal profile, and not on slopes above 45 degrees. Painting one of
 those grounds keeps the belt off a place; painting rock does so only where the slope is above 35 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
@@ -191,6 +191,27 @@ spacing, to be judged in the game) and at the density that goes with it. In its 
 of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale (a small Scots pine there is a pine of the belt, see below); only the alpine profile
 has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
 where the bands let none grow (the Kampfzone excepted).
+
+**Where mountain pine grows on an alpine map.** On the alpine profile with the default bands, the dwarf pine follows
+what the map draws. This holds on a map with a tree line from a tree cover file or from the drawn wood, and on one
+with ground above the line of the profile:
+
+- *Drawn scrub is mountain pine*: scrub (`natural=scrub`, the land cover's shrubs and the scrub that you paint) from
+  500 m real below the tree line up is planted with the plants of the belt as closed thickets with clear edges and
+  narrow gaps, instead of ordinary scrub. In the lowest 100 m both stand side by side; further down it is ordinary scrub.
+- *Between the last trees*: in the upper 300 m of the forest, thickets fill the gaps that open there. They take a share
+  of its ground that rises from nothing to 30 % at the tree line. Dense stands have no gaps.
+- *Above the tree line*: where the map draws scrub within 300 m real of the height of the line (at least 5 ha real),
+  only that scrub is mountain pine, besides the single small trees of the lowest 100 m. Without it the belt above is
+  assumed as described before, but on grass and meadow only, not on rock, scree or moss.
+- *Not on a crest*: a place more than 10 m real above the mean height of its surroundings (120 m real to every side) has
+  no mountain pine, unless scrub is drawn there.
+- *Above the belt*: single low pines stand in hollows with grass (at most two per hectare; the fill `dwarf_pine/low`).
+- *Measured low growth*: where a tree cover file with `low_growth = true` measures the belt, its cover decides how much
+  stands there, also on drawn scrub. The rules for crests and rock hold as well.
+
+No tree stands on ground that OpenStreetMap draws as `natural=bare_rock` or `natural=scree` from 300 m real below the
+tree line up, whatever the land cover says, and no mapped single tree or tree row either.
 
 ***Pinus mugo*.** The game has no dwarf mountain pine, so Náves brings two models of its own: one that lies flat on the
 ground and a taller, full-grown one. The belt of the alpine profile on a temperate map with the default bands is planted
@@ -312,7 +333,8 @@ has no `[[vegetation.band]]` of its own. The bands then end their trees there, a
 cover at the line, falling to nothing 150 m real higher, patchy by a seeded noise; where the data has more, the data
 counts. In a measured or assumed belt, a cover of 60 % or more is a closed thicket (on the profile that has thickets)
 and less gives patches that cover that share. Where the tree line cannot be taken this way, it comes from the drawn wood
-or the profile (see *Where the tree line lies*), and without `low_growth` data the belt is as described above.
+or the profile (see *Where the tree line lies*), and without `low_growth` data the belt is as described above. On an
+alpine map the assumed belt gives way to drawn scrub (see *Where mountain pine grows on an alpine map*).
 
 The build writes the credit of every listed file to `ATTRIBUTION.txt` (see [Credits](credits.md)), and the report says
 how much was measured (see *The report*). A listed file that is missing or cannot be read stops the build.

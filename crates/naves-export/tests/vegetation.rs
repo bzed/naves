@@ -2947,6 +2947,40 @@ fn the_report_says_where_the_tree_line_comes_from() {
 }
 
 #[test]
+fn painted_scrub_near_the_tree_line_is_mountain_pine() {
+    // forest in the west up to about 1860 m, grass above it and a square of painted scrub on that
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1300.0,
+        ..Opts::default()
+    });
+    let mut ground = GroundEdits::default();
+    for (at, half, class) in [
+        ((800.0, 500.0), 500.0, SurfaceClass::Grass),
+        ((650.0, 500.0), 130.0, SurfaceClass::Scrub),
+    ] {
+        ground.add_area(ground_square(&p, at, half, class)).unwrap();
+    }
+    ground.save(&proj).unwrap();
+    let built = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = built.vegetation_report.as_ref().unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["tree_line_from"], "drawn_wood");
+    let (mut pines, mut scrub) = (0, 0);
+    for o in &built.vegetation {
+        let feature = o.id.as_ref().map_or("", |id| id.feature.as_str());
+        let inside = (o.x - 650.0).abs() <= 131.0 && (o.y - 500.0).abs() <= 131.0;
+        if feature.starts_with("dwarf_pine/thicket") && o.x > 500.0 {
+            assert!(inside, "{feature} at {} {}", o.x, o.y);
+            pines += 1;
+        }
+        scrub += usize::from(inside && feature.starts_with("scrub"));
+    }
+    assert!(pines > 500, "{pines}");
+    assert_eq!(scrub, 0);
+}
+
+#[test]
 fn a_mountain_map_without_tree_cover_is_warned() {
     let said = |base_m: f32, slope: f64, climate: Climate| {
         let (_dir, env, proj, mut p) = setup_with(Opts {

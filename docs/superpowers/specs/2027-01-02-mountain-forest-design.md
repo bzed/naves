@@ -36,25 +36,28 @@ The report names the line and its source (`tree_line_m`, `tree_line_from`: `band
 
 ## 2. Mountain pine grows where it is drawn
 
-Only for the alpine profile, on a map that has a tree line from source 2 or 3, or ground above the constant.
+Only for the alpine profile, on a map that has a tree line from source 2 or 3, or ground above the constant. On a map
+with the constant the belt keeps its depth and cover, and the rules for grass, crests and rock hold.
 
 - **Drawn scrub at mountain height is mountain pine:** scrub cells (OpenStreetMap `natural=scrub`, and shrubs of the
   land cover) from 500 m below the tree line up are planted as closed thickets of the belt's own plants, with clear edges
-  and narrow gaps, instead of ordinary scrub. Below that it stays ordinary scrub. The lowest 100 m mix by the noise
-  that mixes two bands.
+  and narrow gaps, instead of ordinary scrub. Below that it stays ordinary scrub. The lowest 100 m mix by a roll of
+  the place, as two bands do. A thicket is as dense on a slope as on flat ground: halved from 35° on, a quarter of the
+  drawn scrub would be open.
 - **Between the last trees:** in the upper 300 m of the wood, patches of mountain pine stand in the gaps; their share
-  of the ground rises from 0 to 30 % at the line. Trees thin out there as today.
+  of the ground rises from 0 to 30 % at the line. Trees thin out there as today. The gaps are those of the noise that
+  thins the trees, so a dense stand has none.
 - **Above the line:** where the map has drawn scrub (at least 5 ha real within 300 m of the line), only that is
   pine. Without it the assumed belt of 150 m stays, but on grass ground only, never on rock, scree or moss.
-- **No thicket on a crest:** a place more than 10 m (real) above the mean of its surroundings of 120 m (real) has
-  none, unless scrub is drawn there.
+- **No thicket on a crest:** a place more than 10 m (real) above the mean of its surroundings of 120 m (real) to every
+  side has none, unless scrub is drawn there.
 - **Above the belt**, on grass: single low pines, at most 2 per hectare, in hollows only (below the mean of the
   surroundings).
-- Where a tree cover file with low growth measures the belt, its cover decides as today; the rules for crests and
-  rock hold as well.
+- Where a tree cover file with low growth measures the belt, its cover decides as today, on drawn scrub too; the rules
+  for crests and rock hold as well.
 
 **No tall tree on `bare_rock` and `scree`** (OpenStreetMap) from 300 m below the tree line up: no fill plants one
-there, whatever the land cover says.
+there, whatever the land cover says. That includes mapped single trees and rows and the small trees of the belt.
 
 ## 3. Woods on steep slopes
 
