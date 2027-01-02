@@ -4,6 +4,12 @@
 //! The synthetic map of the tests of the build stages: an OpenStreetMap extract, a flat or sloped DEM and the places
 //! on the map in degrees.
 
+// `#[allow]` rather than `#[expect]` because a test that needs only a part of the fixture would fail clippy on an
+// unfulfilled `#[expect]`.
+#![allow(
+    dead_code,
+    reason = "shared test helpers; each integration test binary uses a subset"
+)]
 #![expect(
     clippy::unwrap_used,
     clippy::cast_possible_truncation,

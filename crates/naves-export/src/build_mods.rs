@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use naves_core::catalog::model_key;
+use naves_core::crosses::cross_model;
 use naves_core::edits::{ObjectAction, ObjectEdits};
 use naves_core::forestry::models::forest_model;
 use naves_core::heightmap::MapGeo;
@@ -307,12 +308,13 @@ impl Chosen {
         let no_mods = self.mods.is_empty();
         let general: BTreeSet<String> = world
             .map(model_key)
-            // the forest objects and rocks are the build's own, of addons that no world requires otherwise
+            // the forest objects, rocks and crosses are the build's own, of addons that no world requires otherwise
             .filter(|key| {
                 chosen.contains(key)
                     || buildings.contains(key)
                     || forest_model(key).is_some()
                     || rock_model(key).is_some()
+                    || cross_model(key).is_some()
             })
             .filter(|key| !(no_mods && key.starts_with(ROADS_FOLDER)))
             .filter(|key| library_model(key).is_none())

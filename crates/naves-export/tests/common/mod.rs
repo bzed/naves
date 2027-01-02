@@ -85,7 +85,7 @@ fn block(kind: &str, body: &[u8], file: &mut Vec<u8>) {
     clippy::type_complexity,
     reason = "the node and way tables of a fixture"
 )]
-fn pbf_tagged(
+pub fn pbf_tagged(
     nodes: &[(i64, f64, f64)],
     node_tags: &[(i64, Vec<(&str, &str)>)],
     ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)],

@@ -125,6 +125,7 @@ fn keep(kind: KeepKind) -> Option<f64> {
         | KeepKind::PowerPole
         | KeepKind::ForestObject
         | KeepKind::Rock
+        | KeepKind::Cross
         | KeepKind::StandView => None,
         // nothing of the base in the ground in front of a door, and nothing beyond it: the mask adds the half base
         KeepKind::Entrance => Some(0.0),

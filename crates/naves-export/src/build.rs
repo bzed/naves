@@ -78,6 +78,7 @@ use crate::transform::{Orientation, object_transform, orientation_of};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
 use crate::vegetation_stage::{Tilt, unreadable_tree_cover};
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
+use naves_core::crosses::{CROSS_PRESET, cross_model};
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::forestry::FOREST_PRESET;
 use naves_core::forestry::models::forest_model;
@@ -945,7 +946,8 @@ fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
         .join(format!("{}.nm", layout.world));
     let objects = !generated.objects.is_empty()
         || !generated.forestry.objects.is_empty()
-        || !generated.rocks.objects.is_empty();
+        || !generated.rocks.objects.is_empty()
+        || !generated.crosses.objects.is_empty();
     (objects && navmesh.is_file()).then(|| {
         "the world has objects the navigation mesh of the project may not know (roads and their earthworks, \
          bridges, placed models, poles, forest objects, rocks): run `naves navmesh <project>` and then `naves build` again"
@@ -1028,7 +1030,9 @@ pub fn is_road_preset(preset: &str) -> bool {
 /// adds the bounding centre of every one.
 #[must_use]
 pub fn leans(preset: Option<&str>) -> bool {
-    preset.is_some_and(|p| p == TREE_PRESET || p == FOREST_PRESET || p == ROCK_PRESET)
+    preset.is_some_and(|p| {
+        p == TREE_PRESET || p == FOREST_PRESET || p == ROCK_PRESET || p == CROSS_PRESET
+    })
 }
 
 /// Whether the build positions a `model` it generated with `preset` ([`None`]: the user placed it) itself, so that its
@@ -1199,6 +1203,7 @@ fn world_parts(generated: &Generated) -> WorldParts {
         .map(|o| o.model.clone())
         .chain(generated.forestry.objects.iter().map(|o| o.model.clone()))
         .chain(generated.rocks.objects.iter().map(|o| o.model.clone()))
+        .chain(generated.crosses.objects.iter().map(|o| o.model.clone()))
         .chain(generated.wires.iter().map(|w| w.model.to_string()))
         .collect();
     WorldParts {
@@ -1220,7 +1225,7 @@ fn world_parts(generated: &Generated) -> WorldParts {
 /// models (`plant_centres`), then the wires with their own transforms. The plants are consumed, so that their model
 /// names are not held twice while the world is written.
 fn world_objects(
-    (objects, forestry, rocks): (&[PlacedObject], &Leaning, &Leaning),
+    (objects, forestry, rocks, crosses): (&[PlacedObject], &Leaning, &Leaning, &Leaning),
     heights: &[f32],
     (pitches, rolls): (&[f64], &[f64]),
     (catalog, centres): (Option<&PieceCatalog>, &[Option<[f32; 3]>]),
@@ -1253,7 +1258,7 @@ fn world_objects(
         let centre = plant_centres.get(&object.model).copied().flatten();
         object_transform(object, zero, Orientation::Leaning(tilt), centre)
     };
-    let forest = [forestry, rocks].into_iter().flat_map(|leaning| {
+    let forest = [forestry, rocks, crosses].into_iter().flat_map(|leaning| {
         (leaning.objects.iter())
             .zip(&leaning.zeros_m)
             .zip(&leaning.tilts)
@@ -1924,7 +1929,8 @@ fn add_stage_sections(
         "buildings",
         generated.building_report.as_ref(),
     )?;
-    add_section(layout, report, "rocks", generated.rock_report.as_ref())
+    add_section(layout, report, "rocks", generated.rock_report.as_ref())?;
+    add_section(layout, report, "crosses", generated.cross_report.as_ref())
 }
 
 /// `value` with the keys of every object in sorted order. The report keeps its byte layout whether or
@@ -2119,12 +2125,18 @@ fn ready_world(
         .objects
         .iter()
         .chain(&generated.rocks.objects)
+        .chain(&generated.crosses.objects)
         .map(|o| o.model.clone())
         .chain(plants.iter().cloned())
         .collect();
     let plant_centres = plant_centres(&drive, &zeroed)?;
     let objects = world_objects(
-        (&generated.objects, &generated.forestry, &generated.rocks),
+        (
+            &generated.objects,
+            &generated.forestry,
+            &generated.rocks,
+            &generated.crosses,
+        ),
         &generated.heights,
         (&generated.pitches, &generated.rolls),
         (catalog.as_ref(), &centres),
@@ -2498,6 +2510,16 @@ fn check_models(
                 .chain(&generated.forestry.objects)
                 .filter_map(|o| rock_model(&o.model).map(|m| m.path)),
         )
+        .chain(
+            // the crosses and the stones at their feet, which the build stands on the ground by their tables (and what
+            // the user put in their place)
+            generated.crosses.objects.iter().filter_map(|o| {
+                cross_model(&o.model)
+                    .map(|m| m.path)
+                    .or_else(|| rock_model(&o.model).map(|m| m.path))
+                    .or_else(|| forest_model(&o.model).map(|m| m.path))
+            }),
+        )
         .map(str::to_string)
         .collect();
     if !used.is_empty() {
@@ -2526,6 +2548,7 @@ pub(crate) fn world_models(generated: &Generated) -> impl Iterator<Item = &str> 
     (generated.objects.iter())
         .chain(&generated.forestry.objects)
         .chain(&generated.rocks.objects)
+        .chain(&generated.crosses.objects)
         .chain(&generated.vegetation)
         .map(|o| o.model.as_str())
 }

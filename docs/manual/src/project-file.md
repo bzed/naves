@@ -526,6 +526,23 @@ know the geology. On a bright map the big rocks are two of the game's wall rocks
 only. Forests keep their mossy stones. Under snow the snow models are used, as the game has no snow version of the wall
 rocks. The seed is `[vegetation] seed`.
 
+## `[crosses]`
+
+Whether the [summit crosses, wayside crosses and shrines](crosses.md) of OpenStreetMap are built. They are on by default.
+
+```toml
+[crosses]
+build = true
+```
+
+| Field | Default | Valid values |
+|---|---|---|
+| `build` | `true` | `true` or `false`; with `false` the map has no cross, and the edits of crosses wait in `edits/objects.toml` |
+
+The table changes nothing else of the build: with it off, the map is the one Náves built before the stage existed, byte
+for byte. The seed of what a cross looks like and of its size is `[vegetation] seed`, and the stones at the feet of a
+cross need the [rocks](project-file.md#rocks).
+
 ## `[buildings]`
 
 How the buildings of OpenStreetMap are built. The building stage is in the code and switched off in this release

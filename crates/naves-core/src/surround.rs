@@ -118,6 +118,8 @@ pub enum KeepKind {
     StandView,
     /// The outline of a big rock ([`crate::rocks`]).
     Rock,
+    /// The outline of a summit cross, a wayside cross or a shrine ([`crate::crosses`]).
+    Cross,
 }
 
 /// The shape of something that is kept free.
@@ -167,6 +169,8 @@ pub fn keep_free_m(kind: KeepKind, form: Form) -> f64 {
         KeepKind::Road | KeepKind::Building => (3.0, 1.0),
         // a forest object's own shape brings its distances (forest objects design 5.5)
         KeepKind::Path | KeepKind::ForestObject | KeepKind::Rock => (1.0, 0.5),
+        // what a cross of the crosses stage keeps free of its own (see `crate::crosses::KEEP_OFF_M`)
+        KeepKind::Cross => (crate::crosses::KEEP_OFF_M, crate::crosses::KEEP_OFF_M),
         KeepKind::RailBed => (4.0, 4.0),
         KeepKind::WaterBank => (2.0, 0.5),
         KeepKind::Lot | KeepKind::PowerPole => (1.0, 1.0),

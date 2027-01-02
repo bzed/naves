@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::bridgekind::{BridgeKind, Fallback};
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
+use crate::crosses::CROSS_PRESET;
 use crate::culvert::PlacedPipe;
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
@@ -806,6 +807,7 @@ pub fn check_vegetation(
                 // the stage takes the plants there away itself; a tree the user put there stays
                 | KeepKind::ForestObject
                 | KeepKind::Rock
+                | KeepKind::Cross
                 | KeepKind::StandView => None,
             });
         if let Some((rule, what)) = inside {
@@ -3234,6 +3236,11 @@ pub fn check_roads(
         } else if o.id.preset == ROCK_PRESET {
             format!(
                 "The edit of {} has lost its rock or puts it where it cannot be built; it is kept in the file",
+                o.id
+            )
+        } else if o.id.preset == CROSS_PRESET {
+            format!(
+                "The edit of {} has lost its cross or puts it where it cannot be built; it is kept in the file",
                 o.id
             )
         } else {

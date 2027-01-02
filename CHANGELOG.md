@@ -129,6 +129,22 @@ All notable changes to this project are documented here. The format follows
   in `wanted` and `object_delete` takes it back. A file without a wish reads and writes as before. **Nothing changes on
   a map yet:** buildings are switched off in this release, so a wish waits in the file until they are built.
 
+- **Summit crosses, wayside crosses and shrines**: a `natural=peak` that OpenStreetMap gives a cross
+  (`summit:cross=yes`) or that has a `man_made=cross` beside it gets the game's straight `Cemetery_SmallCross`, scaled to
+  the size the map asks for — 2 to 3 m by the seed of the place, the `height` tag where it is one, and 4 to 4.5 m for the
+  highest summits — and a `historic=wayside_cross` or `historic=wayside_shrine` one of the game's calvaries.
+  ([Crosses](docs/manual/src/crosses.md)). A summit that says nothing gets one where crosses are common in the data of
+  the map (at least five summits with one, and a tenth of the named ones) and it is named and prominent; there is no list
+  of countries, the data decides. A cross stands at the highest place of the built terrain within 60 m of the mapped
+  point and keeps 4 m off roads, rail beds, buildings, water and lots; a wayside cross that stands on a road steps 1.5 m
+  beside it and faces it. Plants, forest objects and rocks keep 3 m off every cross, and two to four small stones of the
+  rock stage lie at its foot. The models are looked up in the DayZ Server install: without one the crosses that need it
+  are not built and the build says so once, and a model whose size changed is an error as it is for the rocks.
+  `build/report.json` has a section `crosses` with the counts, and every cross is edited in the editor like any other
+  object of the build (`cross/node/1234/0`), with its stones as its slots. `[crosses] build = false` in `naves.toml`
+  turns the stage off and gives the build of before, byte for byte; a map without a cross tag builds the same with the
+  stage on.
+
 - **Switches for the water and the railways** in the project settings of the editor. Changing them there, or with `project_set` over
   MCP, generates the roads again at once; before, a change of `[water]` or `[rail]` showed only after Ctrl+R.
 

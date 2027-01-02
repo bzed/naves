@@ -15,6 +15,7 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::{self, RichText};
 use naves_core::buildings::{BUILDING_PRESET, BuildingId};
+use naves_core::crosses::CROSS_PRESET;
 use naves_core::edits::objects::{
     BridgeReplacement, NewBridge, NewObjectEdit, ObjectAction, ObjectEdit,
 };
@@ -210,9 +211,14 @@ pub fn span_properties(
     change
 }
 
-/// The objects of the build that are edited like any other: the pieces, poles and models, then the forest objects.
+/// The objects of the build that are edited like any other: the pieces, poles and models, then the forest objects and
+/// the crosses.
 fn all_objects(generated: &Generated) -> impl Iterator<Item = &PlacedObject> {
-    generated.objects.iter().chain(&generated.forestry.objects)
+    generated
+        .objects
+        .iter()
+        .chain(&generated.forestry.objects)
+        .chain(&generated.crosses.objects)
 }
 
 /// Whether objects of `preset` are marks in a close view, as trees are: trees and rocks.
@@ -233,6 +239,10 @@ fn origin_of(id: &ObjectId, model: &str) -> String {
         } else {
             "Placed as a stone".to_string()
         }
+    } else if id.preset == CROSS_PRESET {
+        // the summit, the cross or the shrine; the model does not tell which, as a cross point far from every summit
+        // has the model of the summits too
+        format!("From OpenStreetMap {}", id.feature)
     } else if id.preset == FOREST_PRESET {
         // a random object is named by kind and tile, as `beetle_trap:1:2`; a mapped one by its element
         if id.feature.contains(':') {

@@ -33,6 +33,7 @@ use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
 };
 use naves_core::corridor::{Cause, WaterClass};
+use naves_core::crosses::{CROSS_PRESET, CROSSES_ENABLED, CrossBuilt, CrossReport, Models};
 use naves_core::culvert::pipe_objects;
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
@@ -139,6 +140,7 @@ use serde::Serialize;
 use crate::build::{BuildError, has_own_origin, preset_of};
 use crate::building_stage::{self, BuildingStage};
 use crate::catalog_read::{check_power_models, in_road_catalog_folder, road_catalog};
+use crate::cross_stage::{CrossStage, installed, mapped, missing, needs_missing};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::rock_stage::{self, RockStage};
@@ -646,6 +648,13 @@ pub struct Generated {
     pub rocks: Leaning,
     /// The numbers of the rocks; `None` when the stage is off.
     pub rock_report: Option<RockReport>,
+    /// The summit crosses, the wayside crosses and the shrines, after their edits: written to the world after
+    /// `rocks`. Their footprints are not among `footprints`: they are shown only where the plants are. Empty when the
+    /// stage is off.
+    pub crosses: Leaning,
+    /// The numbers of the crosses; `None` when the stage is off, when the map has no summit to put one on, or when
+    /// the install has none of the stage's models.
+    pub cross_report: Option<CrossReport>,
     /// The height at which each of `vegetation` stands, in the same order.
     pub vegetation_heights: Vec<f32>,
     /// How far each of `vegetation` leans (bushes only), in the same order.
@@ -1025,6 +1034,7 @@ fn built_stages(stages: Stages, project: &Project) -> Stages {
     Stages {
         rail: stages.rail && project.rail.build,
         water: stages.water && project.water.build,
+        crosses: stages.crosses && project.crosses.build,
         ..stages
     }
 }
@@ -4078,6 +4088,9 @@ pub struct Stages {
     /// The rock stage: big rocks before the trees and stones between them (`ROCKS_ENABLED`). It needs the forest
     /// outline: without `vegetation` it has no effect.
     pub rocks: bool,
+    /// The crosses stage: the summits' crosses, the wayside crosses and the shrines of OpenStreetMap
+    /// (`CROSSES_ENABLED`). It needs the OpenStreetMap data of the map and the models of the install.
+    pub crosses: bool,
     /// Hands out what the build placed and what is kept free ([`Generated::surroundings`]): for tools that measure.
     /// It changes nothing of the build.
     pub keep_surroundings: bool,
@@ -4105,6 +4118,7 @@ impl Stages {
         street_pieces: StreetPieces::Brown,
         forest_objects: FOREST_OBJECTS_ENABLED,
         rocks: ROCKS_ENABLED,
+        crosses: CROSSES_ENABLED,
         keep_surroundings: false,
     };
 
@@ -12565,6 +12579,11 @@ pub(crate) fn generate_in_pool(
         .into_iter()
         .partition(|edit: &PinnedEdit| edit.id.preset == ROCK_PRESET);
     overrides.edits = rest;
+    // and those of the crosses to their stage, which follows them by place too
+    let (cross_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == CROSS_PRESET);
+    overrides.edits = rest;
     // and those of the trees to the vegetation stage, which follows them by place (design 9.3)
     let (tree_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
         .into_iter()
@@ -12765,6 +12784,7 @@ pub(crate) fn generate_in_pool(
     // the poles are not among them, the power stage adds what is kept free around each
     let mut around = (stages.vegetation
         || stages.power
+        || stages.crosses
         || stages.keep_surroundings
         || prepared.is_some())
     .then(|| {
@@ -13129,6 +13149,13 @@ pub(crate) fn generate_in_pool(
             forest_edits.len()
         ));
     }
+    let cross_stage = stages.crosses;
+    if !cross_stage && !cross_edits.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) of crosses wait until crosses are built",
+            cross_edits.len()
+        ));
+    }
     let rock_stage = stages.vegetation && stages.rocks;
     if !rock_stage && !rock_edits.is_empty() {
         warnings.push(format!(
@@ -13146,6 +13173,77 @@ pub(crate) fn generate_in_pool(
     }
     let mut forest_objects: Option<ForestObjects> = None;
     let mut rocks: Option<(EditedRocks, RockReport)> = None;
+    // the crosses of the map: on the finished terrain, and before the plants and the rocks, which keep off them
+    let mut crosses: Option<CrossBuilt> = None;
+    // (a map that lost its last cross still has the ones the user moved)
+    if cross_stage
+        && let Some(data) =
+            (osm_data.as_deref()).filter(|data| mapped(data) || !cross_edits.is_empty())
+    {
+        stop.check()?;
+        // the stage keeps off what is on the map; with nothing built there it keeps off nothing
+        let nothing = Surroundings::default();
+        // the models are the game's: without them no cross is built, and the build says so once. They are looked for
+        // where the build checks and takes them, in the client
+        let found = installed(&tools.binarize.dayz);
+        let models = match found {
+            Ok((models, listing)) => {
+                warnings.extend(listing);
+                models
+            }
+            Err(error) => {
+                warnings.push(format!(
+                    "the models of the crosses are not looked for: {error}"
+                ));
+                Models::default()
+            }
+        };
+        if models != Models::ALL {
+            let missing = missing(models);
+            warnings.push(format!(
+                "no {} are built: the DayZ install does not have all of {} (set DAYZ or Settings, External tools)",
+                match (models.summit, models.wayside) {
+                    (false, false) => "crosses",
+                    (false, true) => "summit crosses",
+                    _ => "wayside crosses and shrines",
+                },
+                missing.join(", ")
+            ));
+        }
+        // an edit that needs such a model stays in its file, or it would put the model into the world all the same
+        let (waiting, cross_edits): (Vec<_>, Vec<_>) =
+            (cross_edits.iter().cloned()).partition(|edit| needs_missing(edit, models));
+        if !waiting.is_empty() {
+            warnings.push(format!(
+                "{} edit(s) of crosses wait until their models are installed",
+                waiting.len()
+            ));
+        }
+        let stage = CrossStage {
+            project,
+            osm: Some(data),
+            frame: &frame,
+            heightmap: &heightmap,
+            surroundings: around.as_ref().unwrap_or(&nothing),
+            edits: &cross_edits,
+            stones: rock_stage && project.rocks.density > 0.0,
+            models,
+        };
+        progress("Placing the crosses");
+        let built = stage.build();
+        // what stands keeps the plants and the rocks of our stages off it
+        if let Some(around) = around.as_mut() {
+            around.kept.extend(built.kept.iter().cloned());
+        }
+        orphans.extend(built.edited.orphans.iter().cloned());
+        edited += built
+            .edited
+            .applied
+            .iter()
+            .filter(|id| new_ids.contains(id))
+            .count();
+        crosses = Some(built);
+    }
     // what painting the paths came to, for the figures of the build
     let painting;
     let (ground, planted) = {
@@ -13664,6 +13762,12 @@ pub(crate) fn generate_in_pool(
         Some((found, report)) => (found.objects, Some(report)),
         None => (Leaning::default(), None),
     };
+    // a map without a cross of its own has no section for them: the report is the one of a build without the stage
+    let (crosses, cross_report) = match crosses {
+        Some(found) if !found.report.is_empty() => (found.objects, Some(found.report)),
+        Some(found) => (found.objects, None),
+        None => (Leaning::default(), None),
+    };
     let used_tree_cover = planted
         .as_ref()
         .map_or_else(Vec::new, |_| listed_tree_cover.clone());
@@ -13722,6 +13826,8 @@ pub(crate) fn generate_in_pool(
         forestry_report,
         rocks,
         rock_report,
+        crosses,
+        cross_report,
         vegetation,
         vegetation_heights,
         surroundings,

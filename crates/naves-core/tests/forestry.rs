@@ -665,6 +665,21 @@ fn margins_depend_on_the_model_and_the_shape() {
 }
 
 #[test]
+fn a_cross_keeps_forest_objects_three_metres_off() {
+    let mut w = World::new();
+    // its edge is at y = 256, and the rack reaches 0.77 m south of its zero
+    w.keep(
+        KeepKind::Cross,
+        Outline::Ring {
+            outer: vec![(99.0, 255.0), (101.0, 255.0), (101.0, 256.0), (99.0, 256.0)],
+            holes: Vec::new(),
+        },
+    );
+    assert!(!fits(&w, "misc_feedrack", (100.0, 259.6), false));
+    assert!(fits(&w, "misc_feedrack", (100.0, 259.9), false));
+}
+
+#[test]
 fn stands_and_shacks_keep_beyond_the_outer_wires() {
     // the reach of the conductors beside the line, and 1 m: 3 m, 3.76 m and, for an aerialway, 4 m
     for (kind, refused_m, free_m) in [
