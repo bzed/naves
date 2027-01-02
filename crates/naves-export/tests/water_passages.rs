@@ -661,3 +661,26 @@ fn a_pipe_that_lies_across_its_model_is_rolled_with_the_bed() {
         assert!(on.pitches[n].abs() < 1e-9, "{}", on.pitches[n]);
     }
 }
+
+#[test]
+fn the_road_of_a_ford_never_takes_the_water_of_its_ford_down() {
+    // where the places of the road lie along it depends on where its pieces begin
+    for off in [0.0, 0.2, 0.4, 0.6, 0.8] {
+        let mut nodes = STREAM.to_vec();
+        nodes.extend([(3, 200.0 + off, 500.0), (4, 800.0, 500.0)]);
+        let mut road = across("highway", "track");
+        road.2.push(("ford", "yes"));
+        let built = built(|_, _| 500.0, &nodes, &[stream(), road], HeightSolve::Joints);
+        let water = water(&built);
+        let [crossing] = water.crossings.as_slice() else {
+            panic!("{:?}", water.crossings);
+        };
+        assert_eq!(crossing.kind, CrossingKind::Ford);
+        let at = |along: f64| water.levels.bank_top(&crossing.reach, along).unwrap();
+        let fallen = at(crossing.along_m - 50.0) - at(crossing.along_m);
+        assert!(
+            fallen.abs() < 0.01,
+            "{off}: {fallen:.2} m lower at the ford"
+        );
+    }
+}

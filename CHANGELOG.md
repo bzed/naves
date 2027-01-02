@@ -844,6 +844,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The road of a ford no longer takes the water of its ford down.** Depending on where the pieces of the road began, the
+  stream at the ford came down by up to half a metre under it.
 - **A map with railways and piped streams but no roads builds again**: its concrete pipes counted as roads, and the build
   stopped because `binarize` found no road network.
 - **Edits of concrete pipes work**: a pipe under a road, or a slab that carries a road before a short deck,

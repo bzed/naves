@@ -1931,11 +1931,12 @@ fn lower_under_roads(
     let cell = f64::from(base.cell_m);
     let mut stands = stands_of_strips(built);
     stands.extend(stands_of_lots(lots, base));
+    // as far from the water as a place could cap it: its own half width counts there too
     stands.retain(|stand| {
         !plan
             .fords
             .iter()
-            .any(|ford| ford.holds_within(stand.at, 2.0 * cell))
+            .any(|ford| ford.holds_within(stand.at, 2.0 * cell + stand.half_m))
     });
     let mut caps = Caps::of(
         &plan.network,
