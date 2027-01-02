@@ -798,6 +798,7 @@ pub fn check_vegetation(
                 // the stage takes the plants there away itself; a tree the user put there stays
                 | KeepKind::ForestObject
                 | KeepKind::Rock
+                | KeepKind::Cross
                 | KeepKind::StandView => None,
             });
         if let Some((rule, what)) = inside {

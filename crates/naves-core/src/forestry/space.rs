@@ -59,7 +59,8 @@ fn margin(kind: KeepKind, model: ObjectKind) -> Option<f64> {
         | KeepKind::Aeroway
         | KeepKind::PowerPole
         | KeepKind::ForestObject
-        | KeepKind::Rock => Some(MARGIN_M),
+        | KeepKind::Rock
+        | KeepKind::Cross => Some(MARGIN_M),
         // wires in the air and views: only what is tall minds them; the lines are drawn without their width
         KeepKind::MinorPowerLine => tall.then(|| arm_reach_m(LineClass::Minor) + MARGIN_M),
         KeepKind::PowerLine => tall.then(|| arm_reach_m(LineClass::High) + MARGIN_M),
@@ -93,8 +94,7 @@ impl<'a> Space<'a> {
 
     /// Whether the outline of a model of `model` comes too near to anything.
     fn blocked(&self, outline: &[Point; 4], model: ObjectKind) -> bool {
-        self.grid
-            .blocked_by(outline, |kind| margin(kind, model))
+        self.grid.blocked_by(outline, |kind| margin(kind, model))
     }
 
     /// Whether `outline` comes nearer to a shape than `keep` says for its kind, `None` for a kind that does not

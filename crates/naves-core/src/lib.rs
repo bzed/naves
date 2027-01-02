@@ -15,6 +15,7 @@ pub mod checks;
 pub mod climate;
 pub mod conform;
 pub mod corridor;
+pub mod crosses;
 pub mod culvert;
 pub mod dem;
 pub mod dips;

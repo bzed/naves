@@ -114,6 +114,8 @@ impl Kind {
             | KeepKind::Rock
             // the ground in front of a door is a wall as any other: a rock of either kind touches it, no more
             | KeepKind::Entrance => Some(TOUCH_M),
+            // no rock is put near a cross of the crosses stage; the stones at its foot are that stage's own
+            KeepKind::Cross => Some(crate::crosses::KEEP_OFF_M),
             // the lines are drawn without their width
             KeepKind::MinorPowerLine => big.then(|| arm_reach_m(LineClass::Minor)),
             KeepKind::PowerLine => big.then(|| arm_reach_m(LineClass::High)),

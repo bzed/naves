@@ -214,11 +214,7 @@ impl KeepGrid {
 
     /// Whether `outline` comes nearer to a shape than `keep` says for its kind, `None` for a kind that does not
     /// matter. A margin larger than the reach the shape was added with is not seen in full.
-    pub fn blocked_by(
-        &self,
-        outline: &[Point; 4],
-        keep: impl Fn(KeepKind) -> Option<f64>,
-    ) -> bool {
+    pub fn blocked_by(&self, outline: &[Point; 4], keep: impl Fn(KeepKind) -> Option<f64>) -> bool {
         let mut low = (f64::INFINITY, f64::INFINITY);
         let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for p in outline {
@@ -292,7 +288,11 @@ impl KeepGrid {
         )
         .filter_map(|i| self.cells.get(i))
         .flat_map(|c| &c.edges)
-        .filter_map(move |e| self.shapes.get(e.shape).map(|(kind, _)| (*kind, e.a, e.b, e.half_m)))
+        .filter_map(move |e| {
+            self.shapes
+                .get(e.shape)
+                .map(|(kind, _)| (*kind, e.a, e.b, e.half_m))
+        })
     }
 
     /// Whether a shape of `kind` lies on `at`.
