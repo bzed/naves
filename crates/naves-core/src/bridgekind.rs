@@ -46,6 +46,8 @@ use crate::roadnet::{
     crossings_under, grow_into, polyline_length, slice_points,
 };
 use crate::roadplace::{bridge_for, model_name};
+use crate::water::stands::REACH_LOWER_MAX_M;
+use crate::water::{BANK_FREEBOARD_M, WATER_CLEARANCE_ROW_M};
 
 /// A bridge of at most this length is plain road on the terrain (filled), with no finding; not where it
 /// touches a node where only bridges meet.
@@ -497,6 +499,8 @@ pub struct WaterUnder {
     pub at: (f64, f64),
     /// The unit heading of the water line there, in map metres.
     pub heading: (f64, f64),
+    /// Whether it is the upper course of a river, which keeps its bridge ([`crate::water::upper`]).
+    pub upper_course: bool,
 }
 
 /// An OpenStreetMap bridge as [`choose`] sees it.
@@ -1353,14 +1357,19 @@ pub fn choose(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
 /// The table of [`choose`] without the roads below the bridge.
 fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
     let length = site.length;
-    if length.is_nan() || length <= EPS_M || (length <= FILL_MAX_M && !site.at_bridge_node) {
+    // the upper course of a river keeps its bridge, however short
+    let kept = site.at_bridge_node || site.waters.iter().any(|water| water.upper_course);
+    if length.is_nan() || length <= EPS_M || (length <= FILL_MAX_M && !kept) {
         return Choice::fill(Vec::new());
     }
     if !length.is_finite() {
         return Choice::fill(Vec::new());
     }
     let room = (clean(site.room.0), clean(site.room.1));
-    let models = bridge_for(catalog, site.family);
+    let mut models = bridge_for(catalog, site.family);
+    if let Some(room) = room_for_deck(site) {
+        models.retain(|model| model.deck_thickness <= room);
+    }
     let mut fallback: Vec<Fallback> = Vec::new();
     // nothing is underneath: no water, no gap of LEVEL_MAX_M and no road below. The bridge is plain road held to its
     // line, and no model is tried (a model over bare ground is a bridge that nothing says is one)
@@ -1400,6 +1409,18 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
     choice
 }
 
+/// How thick the deck of a bridge at `site` over the upper course of a river may be, in metres: the water comes down for it
+/// ([`crate::water::upper`]), but no further than for a road beside it ([`REACH_LOWER_MAX_M`]). `None` where there is none.
+fn room_for_deck(site: &BridgeSite) -> Option<f64> {
+    site.waters
+        .iter()
+        .filter(|water| water.upper_course)
+        .map(|water| bridge_height(site, water.station) - (site.ground)(water.station, 0.0))
+        .filter(|height| height.is_finite())
+        .map(|height| height + BANK_FREEBOARD_M - WATER_CLEARANCE_ROW_M + REACH_LOWER_MAX_M)
+        .reduce(f64::min)
+}
+
 /// Whether `water` is a small stream that a pipe carries: a stream, a ditch or a drain of at most
 /// [`CULVERT_WATER_MAX_M`].
 fn small_stream(water: &WaterUnder) -> bool {
@@ -1427,6 +1448,12 @@ fn culvert(
     }
     if !site.below.is_empty() {
         return Err("a road passes under it".to_string());
+    }
+    if let Some(water) = site.waters.iter().find(|w| w.upper_course) {
+        return Err(format!(
+            "the {} under it is the upper course of a river",
+            water.kind.name()
+        ));
     }
     if let Some(water) = site.waters.iter().find(|w| !small_stream(w)) {
         return Err(format!(
@@ -2836,6 +2863,8 @@ pub struct BridgeWater<'a> {
     pub lines: &'a [crate::features::WaterLine],
     /// Whether a point of the map lies in a water area (see [`crate::validate::water_test`]).
     pub in_water: &'a dyn Fn((f64, f64)) -> bool,
+    /// The lines among them, or parts of them, that are the upper course of a river ([`crate::water::upper`]).
+    pub upper: &'a [Vec<(f64, f64)>],
 }
 
 /// The intervals under a bridge on `points` (`length` metres long) that water passes through, in metres from its
@@ -2907,6 +2936,10 @@ pub(crate) fn water_under(
                 station,
                 at,
                 heading,
+                upper_course: water
+                    .upper
+                    .iter()
+                    .any(|line| crate::water::upper::runs_through(line, at)),
             });
         }
     }
@@ -2977,6 +3010,7 @@ pub fn fit_bridges(
         &BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     )
@@ -3720,6 +3754,7 @@ mod tests {
         BridgeWater {
             lines,
             in_water: &no_area,
+            upper: &[],
         }
     }
 
@@ -3756,6 +3791,7 @@ mod tests {
         let wet = BridgeWater {
             lines: &[],
             in_water: &area,
+            upper: &[],
         };
         assert_eq!(water_crossings(&line, 40.0, &wet), vec![(11.0, 21.0)]);
         // a bridge with no length has no crossing, and nothing is not a number

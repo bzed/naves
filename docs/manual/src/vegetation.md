@@ -46,7 +46,16 @@ The spacing, the intervals and the densities are map metres; the width of an edg
 strip and the follow distance are real metres times the horizontal scale. Altitudes are real metres (the height of the
 map divided by `scale.height`).
 
-**Slope.** There are no trees on ground steeper than 45 degrees, and from 35 degrees the density is halved.
+**Slope.** The forest, its edge and its undergrowth grow on slopes of up to 60 degrees: at full density up to 40 degrees,
+falling evenly to a quarter at 60. Where the cover of the forest is [measured](#measured-tree-cover), the data decides how
+many trees stand there. Above 45 degrees there are no big trees (size 3). Everything else that is planted ends at
+45 degrees, with half the density from 35 degrees on (the thickets of mountain pine on drawn scrub are not thinned). A
+`[[fill]]` of your own has the limits that it sets, by default 45 and 35 degrees, also for the forest.
+
+**Cliffs.** Soil does not stay on a cliff: ground with forest floor, grass, meadow or scrub turns to rock where the slope,
+taken over about 12 m of the map, is above a limit that wanders between 40 and 50 degrees with a noise of 30 m. So the
+border is irregular and flatter ledges keep their floor. The trees of a steep forest stand on that rock. Ground that you
+painted, roads, beds, lots and settlement ground stay as they are; the report counts the cells (`cliff_cells`).
 
 **Altitude bands.** Which species grow depends on the real height: for a temperate climate beech, oak, ash, maple,
 birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch to 1800 m, a tree line of larch
@@ -57,7 +66,21 @@ Isles, Iceland, the north side of the Caucasus and up to the Urals; without Made
 and Cyprus) gets a warning when it uses them, and so does a map
 that lies wholly above the tree line without tree cover data (see [Troubleshooting](troubleshooting.md#vegetation)).
 
-**The tree line.** A plant does not use the real height of its place but an *effective height*: the real height, plus
+**Where the tree line lies.** The first of these that gives a line counts, and the last band with trees then ends there:
+
+1. your own `[[vegetation.band]]`, used as they are;
+2. the highest measured trees of the [tree cover files](#measured-tree-cover);
+3. the highest drawn wood: the forest outline of OpenStreetMap and the land cover. Of the steps of 50 m real height
+   with at least 5 ha real, it is the top of the highest with wood on a tenth of its ground. Ground that OpenStreetMap
+   draws as scrub, rock or other open land is no wood, also where the land cover sees trees on it. At least two such
+   steps without wood must lie above the line, and it may be no more than 400 m below that of the profile;
+4. the height of the profile (2000 m for a temperate map).
+
+With a line from 2 or 3 the belt of bushes above it is 150 m deep. The report names the line and where it comes from
+(`tree_line_m`, `tree_line_from`). A map of the alpine profile that rises above its tree line and lists no tree cover
+file gets a warning: `naves treecover fetch` gets the measured line and density.
+
+**The tree line of a place.** A plant does not use the real height of its place but an *effective height*: the real height, plus
 a smooth noise (two octaves of about 400 m and 120 m real, at most 60 m in all) that makes a boundary wander up and
 down the slope instead of following one contour, plus an aspect term: on a temperate map up to 80 m on a south-facing
 slope and minus up to 80 m on a north-facing one, in proportion to the slope (nothing on flat ground; on a map of the
@@ -149,7 +172,7 @@ In a dense stand the edge keeps the needleleaved rule.
 band with broadleaved trees the scrub bushes (rose, elder, blackthorn, hawthorn, hazel) in the share of the band's
 `broadleaved` and otherwise the band's own bushes; in a conifer band the band's bushes (or the small models of its
 trees); in the dwarf-pine belt the plants of the belt (without the trees of the Kampfzone); above the last band no
-scrub bush. Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
+scrub bush. On an alpine map scrub near and above the tree line is mountain pine (see below). Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
 no part of a stand. The small trees of scrub (every sixteenth object) are the band's own trees of size 1 and 2, weighted
 by the band's species shares, so a conifer band has conifers only; above the last band with trees there are none, except
 the small Scots pines of a belt planted with the game's plants (see below), which scrub has too and which are the `1f` model at the belt's scale (`belt_pine_scale`, 1.0 by default). If a band of your
@@ -166,10 +189,11 @@ cell of an irregular grid of about 80 m real), so that neighbouring patches diff
 than one. The crowns may stand in one another, so that such a patch cannot be walked through everywhere. Over the outer 15 m real or so of
 a patch the plants get sparser, down to about one in five at its edge, so that a patch does not end in a hard line at
 bare ground. Neither the thickets nor the single trees of the Kampfzone have this factor or the thinning. They grow on grass, meadow, scrub
-and forest ground, and on rock up to a slope of 35 degrees (real mountain pine grows on limestone and scree; steeper
+and forest ground, and (except on an alpine map, see the next paragraph) on rock up to a slope of 35 degrees (real mountain pine grows on limestone and scree; steeper
 rock stays bare). They never grow on tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare
 soil, not on snow except on a cold map or with the boreal profile, and not on slopes above 45 degrees. Painting one of
-those grounds keeps the belt off a place; painting rock does so only where the slope is above 35 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
+those grounds keeps the belt off a place; painting rock does so only where the slope is above 35 degrees (on an alpine
+map at any slope, unless scrub is drawn there). On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
 forest's stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small; a
 `[[fill]]` with the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of the
 spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge
@@ -177,6 +201,28 @@ spacing, to be judged in the game) and at the density that goes with it. In its 
 of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale (a small Scots pine there is a pine of the belt, see below); only the alpine profile
 has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
 where the bands let none grow (the Kampfzone excepted).
+
+**Where mountain pine grows on an alpine map.** On the alpine profile with the default bands, the dwarf pine follows
+what the map draws. This holds on a map with a tree line from a tree cover file or from the drawn wood, and on one
+with ground above the line of the profile:
+
+- *Drawn scrub is mountain pine*: scrub (`natural=scrub`, the land cover's shrubs and the scrub that you paint) from
+  500 m real below the tree line up is planted with the plants of the belt as closed thickets with clear edges and
+  narrow gaps, instead of ordinary scrub. In the lowest 100 m both stand side by side; further down it is ordinary scrub.
+- *Between the last trees*: in the upper 300 m of the forest, thickets fill the gaps that open there. They take a share
+  of its ground that rises from nothing to 30 % at the tree line. Dense stands have no gaps, and where the tree cover is
+  measured the thickets take no more than it leaves open.
+- *Above the tree line*: where the map draws scrub within 300 m real of the height of the line (at least 5 ha real),
+  only that scrub is mountain pine, besides the single small trees of the lowest 100 m. Without it the belt above is
+  assumed as described before, but on grass and meadow only, not on rock, scree or moss.
+- *Not on a crest*: a place more than 10 m real above the mean height of its surroundings (120 m real to every side) has
+  no mountain pine, unless scrub is drawn there.
+- *Above the belt*: single low pines stand in hollows with grass (at most two per hectare; the fill `dwarf_pine/low`).
+- *Measured low growth*: where a tree cover file with `low_growth = true` measures the belt, its cover decides how much
+  stands there, also on drawn scrub, which has no other bushes there. The rules for crests and rock hold as well.
+
+No tree stands on ground that OpenStreetMap draws as `natural=bare_rock` or `natural=scree` from 300 m real below the
+tree line up, whatever the land cover says, and no mapped single tree or tree row either.
 
 ***Pinus mugo*.** The game has no dwarf mountain pine, so Náves brings two models of its own: one that lies flat on the
 ground and a taller, full-grown one. The belt of the alpine profile on a temperate map with the default bands is planted
@@ -271,7 +317,8 @@ measured, and lists it in [`sources.tree_cover`](project-file.md#sourcestree_cov
 30 m after it. The Copernicus data leaves out some dwarf pine (where its images cannot tell it from trees), so the
 dwarf-pine belt can come out barer than it is in reality. With the data the forest is as
 closed or open at each place as it is in reality. Without a listed file the density is random, as described in
-*Stands and crowns* below; a build with a forest says so once in its progress lines.
+*Stands and crowns* below; a build with a forest says so once in its progress lines, and one of a mountain map in its
+warnings.
 
 **Where it is measured.** At a place, the first listed file with a measurement counts. The value of a forest cell is
 the mean of the measurements within a disc 50 m real across, over forest cells only, so that a meadow beside a wood
@@ -284,9 +331,9 @@ it is, down to no trees.
 The closeness `k` of the crowns follows the cover. Below the cover that the loosest stand gives (about 60 %), trees are
 left out in clumps of about 30 m real, so that open woods have groups and gaps. At such a place the random closeness,
 `density_variation`, the thinning of cold and dry climates, the lower limit of 50 % cover, the thinning towards the
-tree line, the half density on slopes from 35 degrees and the close spacing of the dense stands are not used: the data
+tree line, the thinning on slopes from 40 degrees and the close spacing of the dense stands are not used: the data
 already holds what they stand for. `density`, the band's `density`, the species, the age, the size limits, the slope
-limit of 45 degrees, the earthwork, the keep-free distances and the soft edge still apply.
+limit of 60 degrees, the earthwork, the keep-free distances and the soft edge still apply.
 
 **The dwarf-pine belt.** Where a file with `low_growth = true` has measurements (within 5 km real), the belt covers as
 much ground as the largest value of all files says, on average over the 50 m disc. Without such data the **tree line**
@@ -296,8 +343,9 @@ more than 400 m below the line of the profile, the `low_growth` data covers less
 has no `[[vegetation.band]]` of its own. The bands then end their trees there, and the belt above it is assumed: 30 %
 cover at the line, falling to nothing 150 m real higher, patchy by a seeded noise; where the data has more, the data
 counts. In a measured or assumed belt, a cover of 60 % or more is a closed thicket (on the profile that has thickets)
-and less gives patches that cover that share. Where the tree line cannot be taken this way and there is no
-`low_growth` data, the belt is as described above.
+and less gives patches that cover that share. Where the tree line cannot be taken this way, it comes from the drawn wood
+or the profile (see *Where the tree line lies*), and without `low_growth` data the belt is as described above. On an
+alpine map the assumed belt gives way to drawn scrub (see *Where mountain pine grows on an alpine map*).
 
 The build writes the credit of every listed file to `ATTRIBUTION.txt` (see [Credits](credits.md)), and the report says
 how much was measured (see *The report*). A listed file that is missing or cannot be read stops the build.
@@ -508,8 +556,11 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `followers_dropped_site` | where the line with the longest dropped part begins |
 | `line_gap_cells` | forest cells that closed over a line the build moved or left out |
 | `earthwork_cells` | ground cells that earthwork turned to rock or grass |
+| `cliff_cells` | ground cells of a cliff that turned to rock |
 | `density_measured_share` | the share of the forest cells whose tree cover is measured, 0 to 1; 0 without a tree cover file |
 | `density_by_source` | per listed tree cover file (by its path), the share of the forest cells where it is the first file with a measurement; counted before smoothing, so the shares need not add up to `density_measured_share` |
+| `tree_line_m` | the real height of the tree line of the bands, `null` for bands without trees |
+| `tree_line_from` | where that line comes from: `bands` (your own), `tree_cover`, `drawn_wood` or `profile` |
 | `tree_limit_m` | the real height of the highest measured trees where the tree line was moved to it, else `null` |
 | `size_line_m` | the real height that the sizes of the trees follow where it lies below the tree line of the bands: the highest measured trees (alpine profile), else `null` |
 

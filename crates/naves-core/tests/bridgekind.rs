@@ -19,7 +19,7 @@ use naves_core::bridgekind::{
     choose, chord_stations, deep_gaps, fit_bridges, fit_bridges_with_water, panel_grid, panel_slab,
     straight_room,
 };
-use naves_core::catalog::testing::{synthetic_catalog, synthetic_models};
+use naves_core::catalog::testing::{slab_bridge, synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PANELS_PREFIX, PieceCatalog, Slab};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind};
 use naves_core::roadnet::{RoadGraph, Stretch, build_graph};
@@ -1198,6 +1198,7 @@ fn fit(graph: &RoadGraph) -> (RoadGraph, Vec<BridgeFit>) {
         &BridgeWater {
             lines: &[],
             in_water: &|_| true,
+            upper: &[],
         },
         &[],
     )
@@ -2101,6 +2102,7 @@ fn water_at_middle(kind: WaterKind, width: f64) -> WaterUnder {
         station: 15.0,
         at: (15.0, 0.0),
         heading: (0.0, 1.0),
+        upper_course: false,
     }
 }
 
@@ -2131,6 +2133,81 @@ fn culvert_of(
         BridgeKind::Culvert { crossings, pipe } => (crossings, pipe),
         other => panic!("no culvert: {other:?}"),
     }
+}
+
+#[test]
+fn a_bridge_over_the_upper_course_of_a_river_stays_a_bridge() {
+    let main = WaterUnder {
+        upper_course: true,
+        ..water_at_middle(WaterKind::Stream, 2.0)
+    };
+    for rise in [0.0, 1.0, 4.0] {
+        let site = over_channel(rise, vec![main.clone()]);
+        let (choice, why) = no_culvert(choose(&synthetic_catalog(), &site));
+        assert!(why.contains("upper course of a river"), "{rise}: {why}");
+        assert!(
+            !matches!(
+                choice.kind,
+                BridgeKind::Culvert { .. } | BridgeKind::Fill | BridgeKind::Embankment
+            ),
+            "{rise}: {:?}",
+            choice.kind
+        );
+    }
+    // nor is a short one plain road, as one over a side stream is
+    let dip = |along: f64, _: f64| {
+        if (along - 1.25).abs() <= 0.75 {
+            -0.5
+        } else {
+            0.0
+        }
+    };
+    let short = |water: WaterUnder| {
+        let mut site = site_line(2.5, Family::Asf1, ROOM, &[], vec![(0.5, 2.0)], &dip);
+        site.waters = vec![WaterUnder {
+            station: 1.25,
+            at: (1.25, 0.0),
+            ..water
+        }];
+        choose(&synthetic_catalog(), &site).kind
+    };
+    assert_eq!(
+        short(water_at_middle(WaterKind::Stream, 2.0)),
+        BridgeKind::Fill
+    );
+    let kept = short(main);
+    assert!(
+        !matches!(
+            kept,
+            BridgeKind::Culvert { .. } | BridgeKind::Fill | BridgeKind::Embankment
+        ),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn a_bridge_over_the_upper_course_takes_no_part_the_water_had_to_come_down_far_for() {
+    // every bridge of the catalog hangs 4 m under its deck
+    let mut models = synthetic_models();
+    for (path, model) in &mut models {
+        if path.contains("bridge_") {
+            *model = slab_bridge(25.0, 12.0, 8.0, 4.0);
+        }
+    }
+    let catalog = PieceCatalog::from_models(&models).unwrap();
+    let kind = |rise: f64, upper_course: bool| {
+        // wide enough to be no culvert either way
+        let water = WaterUnder {
+            upper_course,
+            ..water_at_middle(WaterKind::Stream, 3.0)
+        };
+        choose(&catalog, &over_channel(rise, vec![water])).kind
+    };
+    let other = kind(1.0, false);
+    assert!(matches!(other, BridgeKind::Model { .. }), "{other:?}");
+    assert!(matches!(kind(3.0, true), BridgeKind::Model { .. }));
+    let low = kind(1.0, true);
+    assert!(matches!(low, BridgeKind::Panels { .. }), "{low:?}");
 }
 
 #[test]

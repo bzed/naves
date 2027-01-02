@@ -499,7 +499,7 @@ fn low_of(sorted: &[f64]) -> Option<f64> {
 ///
 /// A reach the network cut is no source of water for what starts at its end, and a reach that ends in a lake is held to
 /// that lake instead: it is no link between two reaches.
-fn arriving_at(net: &FlowNetwork) -> Vec<Vec<usize>> {
+pub(crate) fn arriving_at(net: &FlowNetwork) -> Vec<Vec<usize>> {
     let places: BTreeMap<&str, usize> = net
         .reaches
         .iter()

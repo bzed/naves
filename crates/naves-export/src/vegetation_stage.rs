@@ -33,6 +33,7 @@ use naves_core::vegetation::bands::{
     tree_line_m, with_tree_line,
 };
 use naves_core::vegetation::belt::split_belt;
+use naves_core::vegetation::cliffs::paint_cliffs;
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
     Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, plant_form,
@@ -41,7 +42,9 @@ use naves_core::vegetation::fills::{
 use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest};
 use naves_core::vegetation::measured::{MeasuredCover, tree_limit_m};
+use naves_core::vegetation::mountain::MountainGround;
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
+use naves_core::vegetation::tree_line::{TreeLineFrom, drawn_tree_line_m};
 use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
@@ -61,16 +64,22 @@ pub struct VegetationGround {
     pub forest: Forest,
     /// How far the build moved the terrain.
     pub earth: Earthwork,
-    /// The altitude bands of the project, with the tree line moved to `tree_limit_m` where there is one.
+    /// The altitude bands of the project, with the tree line moved to `tree_line`.
     pub bands: Vec<Band>,
+    /// The tree line (real metres) and what it was taken from; `None` for bands without trees.
+    pub tree_line: Option<(f64, TreeLineFrom)>,
     /// The measured tree cover of the forest and the belt; `None` when the project lists no tree cover file.
     pub measured: Option<MeasuredCover>,
+    /// The drawn scrub and rock and the crests that the mountain pine follows; `None` for a map without such ground.
+    pub mountain: Option<MountainGround>,
     /// The highest measured trees, when they moved the tree line (real metres).
     pub tree_limit_m: Option<f64>,
     /// The line that the sizes of the trees follow, when it lies below the tree line of the bands (real metres).
     pub size_line_m: Option<f64>,
     /// The ground cells the earthwork turned to rock or grass.
     pub earthwork_cells: usize,
+    /// The ground cells of a cliff that turned to rock.
+    pub cliff_cells: usize,
     /// The forest cells that closed over a line the build moved or left out.
     pub line_gap_cells: usize,
 }
@@ -133,12 +142,10 @@ pub(crate) fn unreadable_tree_cover(
 }
 
 /// The measured cover of `outline` from the tree cover files of the project and the height of the highest trees
-/// (measured density design 5.3 to 5.5), with the tree line of `bands` moved to it. Nothing is read when the project
-/// lists no file.
+/// (measured density design 5.3 to 5.5). Nothing is read when the project lists no file.
 fn measured_cover(
     input: &GroundInput<'_>,
     outline: &Forest,
-    bands: &mut Vec<Band>,
 ) -> Result<(Option<MeasuredCover>, Option<f64>), BuildError> {
     let project = input.project;
     if project.sources.tree_cover.is_empty() {
@@ -152,15 +159,39 @@ fn measured_cover(
         outline,
     )?;
     let limit = tree_limit_m(project, &cover, input.heightmap, outline)?;
-    if let Some(line) = limit {
-        *bands = with_tree_line(bands, line);
-    }
     Ok((Some(measured.with_belt(project, &cover, limit)?), limit))
+}
+
+/// The bands of the map and its tree line from the best source that gives one (mountain forest design 1): the
+/// project's own bands as they are, the highest measured trees (`measured_m`), the highest drawn wood, the profile.
+fn bands_and_tree_line(
+    input: &GroundInput<'_>,
+    outline: &Forest,
+    measured_m: Option<f64>,
+) -> (Vec<Band>, Option<(f64, TreeLineFrom)>) {
+    let project = input.project;
+    let bands = project_bands(project);
+    let Some(line) = tree_line_m(&bands) else {
+        return (bands, None);
+    };
+    if !project.vegetation.bands.is_empty() {
+        return (bands, Some((line, TreeLineFrom::Bands)));
+    }
+    let found = measured_m
+        .map(|line| (line, TreeLineFrom::TreeCover))
+        .or_else(|| {
+            drawn_tree_line_m(project, input.heightmap, outline)
+                .map(|line| (line, TreeLineFrom::DrawnWood))
+        });
+    match found {
+        Some((line, from)) => (with_tree_line(&bands, line), Some((line, from))),
+        None => (bands, Some((line, TreeLineFrom::Profile))),
+    }
 }
 
 /// The ground under the vegetation (design 5.4 and 9): the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
 /// moved or dropped, the tree cover files read, and the forest floor painted; then rock or grass where the build moved the ground by half a metre
-/// or more (after the floor, so that the rock of a steep cut in a forest stays). Edited cells are never touched, and the
+/// or more (after the floor, so that the rock of a steep cut in a forest stays) and rock on cliffs. Edited cells are never touched, and the
 /// forest stays off the cells the user's ground edits cover with a class that is no forest (`edited`).
 ///
 /// # Errors
@@ -183,9 +214,18 @@ pub fn ground_for_vegetation(
         input.surroundings,
         input.project.scale.horizontal,
     );
-    let mut bands = project_bands(input.project);
     // before the floor, which needs the moved tree line
-    let (measured, tree_limit_m) = measured_cover(input, &outline, &mut bands)?;
+    let (measured, tree_limit_m) = measured_cover(input, &outline)?;
+    let (bands, tree_line) = bands_and_tree_line(input, &outline, tree_limit_m);
+    // the drawn scrub is that of the ground before the floor is painted
+    let mountain = MountainGround::new(
+        input.project,
+        input.heightmap,
+        input.sources,
+        input.edited,
+        &bands,
+        tree_line,
+    )?;
     let size_line_m = (Wander::of(input.project).profile == TreeLineProfile::Alpine)
         .then(|| measured.as_ref().and_then(MeasuredCover::highest_trees_m))
         .flatten()
@@ -207,14 +247,20 @@ pub fn ground_for_vegetation(
     );
     // after the forest floor, which paints every forest cell: the rock of a steep cut stays
     let earthwork_cells = earthwork_ground(surfaces, &earth, input.heightmap);
+    // the outline stays, so that the trees of a steep wood stand on that rock
+    let seed = input.project.vegetation.seed;
+    let cliff_cells = paint_cliffs(surfaces, input.heightmap, seed);
     Ok(VegetationGround {
         forest: outline,
         earth,
         bands,
+        tree_line,
         measured,
+        mountain,
         tree_limit_m,
         size_line_m,
         earthwork_cells,
+        cliff_cells,
         line_gap_cells,
     })
 }
@@ -394,12 +440,11 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         .map(|m| (m.path.clone(), crown_radius(m.bbox_min, m.bbox_max)))
         .collect();
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
-    let project = fills_with_known_models(p.project, &sizes, &mut violations);
+    let project = &fills_with_known_models(p.project, &sizes, &mut violations);
     if unread {
         // the game's plants were not read, so no model can be said to be missing
         violations.clear();
     }
-    let project = &project;
     // the fills place as if nothing were kept free for the forest objects and big rocks: `Forms::clear` takes the
     // plants there away at the end, so that no other plant moves and none fills in (forest objects design 7)
     let (cleared, kept) = split_cleared(p.surroundings);
@@ -429,6 +474,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         belt_plants: belt_plants.as_ref(),
         crowns: &crowns,
         measured: p.ground.measured.as_ref(),
+        mountain: p.ground.mountain.as_ref(),
         stop: p.stop.clone(),
     };
     let (fills, placed) = filled(&input);
@@ -715,6 +761,9 @@ fn fill_report(
     built.report.followers_dropped_site = fills.worst_follower_drop.map(|(_, at)| at);
     built.report.line_gap_cells = p.ground.line_gap_cells;
     built.report.earthwork_cells = p.ground.earthwork_cells;
+    built.report.cliff_cells = p.ground.cliff_cells;
+    built.report.tree_line_m = p.ground.tree_line.map(|(line, _)| line);
+    built.report.tree_line_from = p.ground.tree_line.map(|(_, from)| from);
     built.report.tree_limit_m = p.ground.tree_limit_m;
     built.report.size_line_m = p.ground.size_line_m;
     if let Some(measured) = &p.ground.measured {

@@ -16,8 +16,9 @@ use crate::vegetation::stands::{CLOSEST, LOOSEST};
 
 mod belt;
 
+use belt::Belt;
 pub use belt::{ASSUMED_BELT_REAL_M, BELT_AT_LIMIT, THICKET_FROM, highest_trees_m, tree_limit_m};
-use belt::{Belt, cell_of};
+pub(super) use belt::{assumed_cover, cell_of};
 
 /// The byte of a cell without a measurement.
 const NONE: u8 = u8::MAX;
@@ -163,7 +164,7 @@ fn add_row(sums: &mut [Sums], row: &[u8], half: usize) {
     }
 }
 
-fn ratio(part: u64, whole: u64) -> f64 {
+pub(super) fn ratio(part: u64, whole: u64) -> f64 {
     #[expect(clippy::cast_precision_loss, reason = "cell counts are far below 2^53")]
     if whole == 0 {
         0.0

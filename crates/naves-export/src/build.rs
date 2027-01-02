@@ -1135,7 +1135,7 @@ fn centres_of(
 /// What the world is made of, for the addons it requires and the models binarize needs.
 struct WorldParts {
     /// The world has a road network, which binarize's log has to show. The plants are no road objects, nor are the
-    /// poles, the rails and the water, nor the models the user placed, except road pieces.
+    /// poles, the rails, the water and its pipes, nor the models the user placed, except road pieces.
     has_roads: bool,
     /// The world uses models of the road archive, which it has to require.
     road_models: bool,
@@ -1189,8 +1189,9 @@ fn world_parts(generated: &Generated) -> WorldParts {
     };
     let has_roads = generated.objects.iter().any(|o| {
         o.id.as_ref().is_some_and(|id| {
-            // a building is no road object, and neither are the poles, the rails and the water
+            // a building is no road object, and neither are the poles, the rails, the water and the pipes it goes through
             id.preset != POWER_PRESET
+                && id.preset != PIPE_PRESET
                 && id.preset != RAIL_PRESET
                 && id.preset != BUILDING_PRESET
                 && !is_water_preset(&id.preset)

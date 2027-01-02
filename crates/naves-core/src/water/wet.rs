@@ -21,6 +21,7 @@ use crate::profile::RoadStrip;
 use crate::water::beds::figures;
 use crate::water::crossings::{SpanKind, Spans};
 use crate::water::network::FlowNetwork;
+use crate::water::stands::SAME_PLACE_M;
 
 /// How deep the water must stand over a road or a lot before it counts, in metres: less is the noise of a water sheet laid
 /// flat over a terrain grid.
@@ -178,10 +179,13 @@ pub struct WetRun {
 }
 
 /// The places along the segment from `a` to `b`, the middles of steps of at most [`STEP_M`], with the length of a step.
+/// Pieces are whole metres long, so the last digit of a length must not add a step ([`SAME_PLACE_M`]).
 pub(super) fn steps(a: Pt, b: Pt) -> (f64, impl Iterator<Item = Pt>) {
     let length = (b.0 - a.0).hypot(b.1 - a.1);
     let count = if length.is_finite() && length > 0.0 {
-        (length / STEP_M).ceil().clamp(1.0, STEPS_MAX)
+        ((length - SAME_PLACE_M) / STEP_M)
+            .ceil()
+            .clamp(1.0, STEPS_MAX)
     } else {
         0.0
     };

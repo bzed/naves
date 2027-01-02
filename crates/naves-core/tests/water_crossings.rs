@@ -481,6 +481,24 @@ fn two_roads_close_together_over_one_stream_join_their_spans() {
 }
 
 #[test]
+fn a_stream_is_open_between_two_roads_only_where_six_metres_of_it_are() {
+    let spans = |second: f64| {
+        let map = Map::new(vec![
+            eastward(WaterClass::Stream),
+            northward(2, 200.0),
+            northward(3, second),
+        ]);
+        map.left_out().spans["1#0"].clone()
+    };
+    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    let taken = map.graph.stretches[0].family.width_m() + 4.0;
+    assert_eq!(spans(200.0 + taken + 5.0).len(), 1);
+    let open = spans(200.0 + taken + 7.0);
+    assert_eq!(open.len(), 2, "{open:?}");
+    assert!((open[1].from_m - open[0].to_m - 7.0).abs() <= 0.6);
+}
+
+#[test]
 fn a_road_that_zigzags_on_a_stream_leaves_water_between_its_crossings() {
     let zigzag: Vec<(i64, Pt)> = (0_i64..13)
         .map(|i| {
@@ -1848,6 +1866,7 @@ fn a_spanning_bridge_is_fitted_as_wide_as_its_stretch_whatever_lies_under_it() {
         &BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
         &map.rails,
@@ -1921,6 +1940,7 @@ fn chosen_beside(
         &BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
         &map.rails,
@@ -2072,6 +2092,7 @@ fn a_bridge_that_leaves_nothing_open_is_told_even_beside_an_open_one_of_the_same
         &BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
         &map.rails,
@@ -2154,6 +2175,7 @@ fn the_reason_of_a_fill_joined_of_two_ways_is_told() {
             &BridgeWater {
                 lines: &[],
                 in_water: &|_| false,
+                upper: &[],
             },
             &[],
             &map.rails,
@@ -2219,6 +2241,7 @@ fn a_ford_tells_how_far_the_water_came_down_under_it() {
         at: (200.0, 200.0),
         height_m: 98.5,
         half_m: 3.0,
+        heading: None,
     };
     let caps = Caps::of(
         &map.net,

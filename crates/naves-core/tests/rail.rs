@@ -3604,6 +3604,7 @@ mod bridges {
         let water = BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         };
         let flat = |_: (f64, f64)| 0.0;
         let pick = |site: &naves_core::bridgekind::BridgeSite| choose(&catalog, site);
@@ -3667,6 +3668,7 @@ mod bridges {
         let water = BridgeWater {
             lines: &[],
             in_water: &|p: (f64, f64)| (p.0 - 405.0).abs() < 3.0,
+            upper: &[],
         };
         let flat = |_: (f64, f64)| 0.0;
         let pick = |site: &naves_core::bridgekind::BridgeSite| choose(&catalog, site);

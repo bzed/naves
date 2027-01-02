@@ -25,8 +25,8 @@ use crate::vegetation::stands::Age;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
 use super::{
-    KAMPF_TREE_SHARE, THICKET_PRESET, VegetationInput, in_forest_stand, in_kampfzone, in_patch,
-    site, stand_for, zone,
+    KAMPF_TREE_PRESET, KAMPF_TREE_SHARE, THICKET_PRESET, VegetationInput, in_forest_stand,
+    in_kampfzone, in_patch, site, stand_for, zone,
 };
 
 /// Palms, figs and oleander grow only this close to water or settlement ground in a dry climate (map metres).
@@ -984,13 +984,15 @@ impl<'a> Ctx<'a> {
         } else {
             line.max_size
         };
-        let cap = line_cap.min(if young_growth_only(input, at) { 2 } else { 3 });
+        let no_big =
+            line.max_size >= 3 && (young_growth_only(input, at) || too_steep_for_big(input, at));
+        let cap = line_cap.min(if no_big { 2 } else { 3 });
         // (the other profiles have no chance, and their forbidden big trees are cut away)
         let demote = cap == 2
             && line_cap == 2
             && Wander::of(input.project).profile == TreeLineProfile::Alpine;
         Ctx {
-            big_by_chance: line.max_size >= 3 && !big && !young_growth_only(input, at),
+            big_by_chance: line.max_size >= 3 && !big && !no_big,
             stand: in_forest_stand(input, site, at),
             input,
             cache,
@@ -1412,6 +1414,14 @@ fn young_growth_only(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     input.earth.moved_m(at) >= YOUNG_ONLY_FROM_M
 }
 
+/// No tree of size 3 stands on steeper ground than this (degrees, mountain forest design 3).
+const BIG_TREE_MAX_SLOPE_DEG: f32 = 45.0;
+
+/// Whether the ground at `at` is too steep for a tree of size 3.
+fn too_steep_for_big(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
+    input.heightmap.sample(at.0, at.1).slope_deg() > BIG_TREE_MAX_SLOPE_DEG
+}
+
 /// The 8 directions of a ring probe: along the axes and the diagonals.
 fn ring_directions() -> [(f64, f64); 8] {
     let diagonal = std::f64::consts::FRAC_1_SQRT_2;
@@ -1518,7 +1528,7 @@ pub(super) fn choose(
         "vineyard" => ctx.recipe(Recipe::Vineyard, None, at, r),
         "orchard" => ctx.recipe(Recipe::Orchard, None, at, r),
         "riparian" => ctx.recipe(Recipe::Riparian, None, at, r),
-        "dwarf_pine" => dwarf_pine(&ctx, base_is_thicket(preset), at, r),
+        "dwarf_pine" => dwarf_pine(&ctx, preset, at, r),
         _ => None,
     };
     let edge = base == "forest_edge";
@@ -1640,17 +1650,17 @@ fn single_or_row(
     ctx.recipe(recipe, leaf, at, r)
 }
 
-/// Whether `preset` is the belt's closed thicket.
-fn base_is_thicket(preset: &FillPreset) -> bool {
-    preset.id == THICKET_PRESET
-}
-
 /// A plant of the dwarf-pine belt: a low conifer bush of the belt's band, among them small pines (design 9.6); in the
 /// Kampfzone, outside the patches a small tree of the last band with trees, and inside a few of them too. A closed
 /// `thicket` counts as a patch. A belt with plants of its own ([`belt::belt_plants`]) has those instead of the bushes and
 /// the small pines.
-fn dwarf_pine(ctx: &Ctx<'_>, thicket: bool, at: (f64, f64), r: f64) -> Option<String> {
-    belt_plant(ctx, thicket, true, at, r)
+fn dwarf_pine(ctx: &Ctx<'_>, preset: &FillPreset, at: (f64, f64), r: f64) -> Option<String> {
+    if preset.id == KAMPF_TREE_PRESET {
+        // the single trees of the Kampfzone: there the patches are not the only ground without them
+        let band = ctx.band_index.filter(|_| ctx.band().is_some_and(is_belt))?;
+        return ctx.recipe_in(band.checked_sub(1), Recipe::DwarfTree, None, at, r);
+    }
+    belt_plant(ctx, preset.id == THICKET_PRESET, true, at, r)
 }
 
 /// [`dwarf_pine`]; without `kampf_trees` the plants of the belt's Kampfzone are the same bushes and pines as higher up
@@ -1662,6 +1672,16 @@ fn belt_plant(
     at: (f64, f64),
     r: f64,
 ) -> Option<String> {
+    if ctx.input.mountain.is_some()
+        && !ctx.band().is_some_and(is_belt)
+        && let Some(belt) = ctx.input.bands.iter().rposition(is_belt)
+    {
+        // mountain pine below the belt, on drawn scrub and between the last trees, and above it
+        return match belt::belt_plants(ctx.input) {
+            Some(plants) => Some(belt::belt_model(ctx.input, plants, ctx.site, at)),
+            None => ctx.recipe_in(Some(belt), Recipe::DwarfBush, None, at, r),
+        };
+    }
     let band = ctx.band_index?;
     let data = Wander::of(ctx.input.project).profile.data();
     let bush = |r: f64| ctx.recipe(Recipe::DwarfBush, None, at, r);

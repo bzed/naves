@@ -586,6 +586,7 @@ fn fitted(
         &BridgeWater {
             lines: water,
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     )

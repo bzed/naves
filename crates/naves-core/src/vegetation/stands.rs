@@ -155,10 +155,14 @@ pub(super) fn stand_key(seed: u64, scale: &Scale, wood: Option<Wood>, at: (f64, 
         part: PART,
         warp_lattices: (WARP_LATTICE_X, WARP_LATTICE_Y),
         cell_m: STAND_GRID_REAL_M,
+        bend_m: WARP_M,
     };
     let (cx, cy) = grid.cell(seed, h, at);
     hash_of(seed, &[PART, "grid"], (cx, cy), 0)
 }
+
+/// A cell of a [`Grid`]: its column and row.
+type GridCell = (i32, i32);
 
 /// A jittered grid whose borders two value noises bend.
 struct Grid {
@@ -168,18 +172,52 @@ struct Grid {
     warp_lattices: (u32, u32),
     /// The side of a cell (real metres).
     cell_m: f64,
+    /// How far the noises bend the borders (real metres).
+    bend_m: f64,
 }
 
 impl Grid {
-    /// The cell whose jittered point is nearest to `at` (map metres) once it is bent.
-    fn cell(&self, seed: u64, h: f64, at: (f64, f64)) -> (i32, i32) {
+    /// `at` once it is bent.
+    fn bent(&self, seed: u64, h: f64, at: (f64, f64)) -> (f64, f64) {
         let warp = |lattice: u32| {
-            (value_noise(seed, lattice, at, WARP_WAVE_M * h) - 0.5) * 2.0 * WARP_M * h
+            (value_noise(seed, lattice, at, WARP_WAVE_M * h) - 0.5) * 2.0 * self.bend_m * h
         };
-        let p = (
+        (
             at.0 + warp(self.warp_lattices.0),
             at.1 + warp(self.warp_lattices.1),
-        );
+        )
+    }
+
+    /// The two cells whose jittered points are nearest to `at` (map metres) once it is bent, the nearest first, and how
+    /// far the border between them is (map metres).
+    fn border(&self, seed: u64, h: f64, at: (f64, f64)) -> Option<(GridCell, GridCell, f64)> {
+        let p = self.bent(seed, h, at);
+        let cell = self.cell_m * h;
+        let (ci, cj) = (cell_index(p.0 / cell), cell_index(p.1 / cell));
+        let points = HashPrefix::new(seed, &[self.part, "point"]);
+        let mut near: Vec<(f64, GridCell, (f64, f64))> = (-2..=2)
+            .flat_map(|dx| (-2..=2).map(move |dy| (dx, dy)))
+            .map(|(dx, dy)| {
+                let (cx, cy) = (ci.saturating_add(dx), cj.saturating_add(dy));
+                let hash = points.hash((cx, cy), 0);
+                let place =
+                    |c: i32, roll: f64| (f64::from(c) + 0.5 + (roll - 0.5) * 2.0 * JITTER) * cell;
+                let q = (place(cx, unit_of(hash)), place(cy, unit_of(hash << 32)));
+                let d = (q.0 - p.0) * (q.0 - p.0) + (q.1 - p.1) * (q.1 - p.1);
+                (d, (cx, cy), q)
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let [(d1, a, qa), (d2, b, qb), ..] = near.as_slice() else {
+            return None;
+        };
+        let apart = (qa.0 - qb.0).hypot(qa.1 - qb.1);
+        (apart > 0.0).then(|| (*a, *b, (d2 - d1) / (2.0 * apart)))
+    }
+
+    /// The cell whose jittered point is nearest to `at` (map metres) once it is bent.
+    fn cell(&self, seed: u64, h: f64, at: (f64, f64)) -> (i32, i32) {
+        let p = self.bent(seed, h, at);
         let cell = self.cell_m * h;
         let (ci, cj) = (cell_index(p.0 / cell), cell_index(p.1 / cell));
         // nearest of the jittered points of the 5 x 5 cells; a cell whose points cannot be nearer than the best so far
@@ -225,6 +263,43 @@ impl Grid {
     }
 }
 
+/// The side of a cell of the grid whose borders are the gaps of the drawn thickets (real metres).
+const GAP_GRID_REAL_M: f64 = 80.0;
+/// The lattices of the noises that bend it.
+const GAP_LATTICE_X: u32 = 40;
+const GAP_LATTICE_Y: u32 = 41;
+/// How far they bend it (real metres): little, as the width of a gap bends too.
+const GAP_BEND_M: f64 = 8.0;
+/// The part of the borders that are open.
+const OPEN_BORDERS: f64 = 0.6;
+/// No plant of a drawn thicket stands this near to an open border (map metres): with crowns of 1.5 to 2 m radius a gap of
+/// about 1.5 m stays free.
+const GAP_HALF_M: f64 = 2.5;
+
+/// Whether `at` lies in a narrow gap between two drawn thickets of mountain pine (mountain forest design 2): along three
+/// of five borders of a bent, jittered grid of 80 m real.
+pub(super) fn in_thicket_gap(seed: u64, scale: &Scale, at: (f64, f64)) -> bool {
+    let h = horizontal(scale);
+    let h = if h.is_finite() { h } else { 1.0 };
+    let grid = Grid {
+        part: "pine_gap",
+        warp_lattices: (GAP_LATTICE_X, GAP_LATTICE_Y),
+        cell_m: GAP_GRID_REAL_M,
+        bend_m: GAP_BEND_M,
+    };
+    let Some((a, b, distance_m)) = grid.border(seed, h, at) else {
+        return false;
+    };
+    // (the same number from both sides)
+    let (low, high) = (a.min(b), a.max(b));
+    let roll = || {
+        let borders = HashPrefix::new(seed, &["pine_gap", "border"]);
+        let one = u32::try_from(borders.hash(low, 0) >> 32).unwrap_or(0);
+        unit_of(borders.hash(high, one))
+    };
+    distance_m < GAP_HALF_M && roll() < OPEN_BORDERS
+}
+
 /// The factor of 2.4 to 4.8 on the plants of the patch of the dwarf-pine belt at `at` (measured density design 10), from
 /// the seed and the cell of a jittered grid of 80 m real: a patch is a thresholded noise and has no identity, so the
 /// factor belongs to the cell, and a patch that crosses a border has two.
@@ -235,6 +310,7 @@ pub(super) fn patch_factor(seed: u64, scale: &Scale, at: (f64, f64)) -> f64 {
         part: "belt_patch",
         warp_lattices: (PATCH_LATTICE_X, PATCH_LATTICE_Y),
         cell_m: PATCH_GRID_REAL_M,
+        bend_m: WARP_M,
     };
     let (cx, cy) = grid.cell(seed, h, at);
     let roll = unit_of(hash_of(seed, &["belt_patch", "factor"], (cx, cy), 0));

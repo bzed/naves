@@ -747,6 +747,11 @@ pub struct Water<'a> {
 }
 
 impl<'a> Water<'a> {
+    /// The network and the levels it was made of.
+    pub(super) fn parts(&self) -> (&'a FlowNetwork, &'a Levels) {
+        (self.net, self.levels)
+    }
+
     /// The water of `net` at the levels of `levels`.
     #[must_use]
     pub fn of(net: &'a FlowNetwork, levels: &'a Levels) -> Water<'a> {

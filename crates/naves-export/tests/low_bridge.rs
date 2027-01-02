@@ -922,14 +922,32 @@ mod culvert_build {
     }
 
     #[test]
-    fn a_culvert_uses_the_existing_pipes() {
-        // with the water on, a small stream under an OpenStreetMap bridge over a fill is still piped (water plan Task 7)
+    fn with_the_water_on_the_pipes_follow_the_bed() {
+        // the same bridge over a small stream: a row of pipes from bed to bed instead of the two the bridge was fitted with
         let dir = tempfile::tempdir().unwrap();
         let water = Stages {
             water: true,
             ..Stages::NO_PLANTS
         };
-        checked_pipes(&built_with(dir.path(), 5.0, water));
+        let on = built_with(dir.path(), 5.0, water);
+        let model = synthetic_catalog().pipe().unwrap().model.clone();
+        let pipes: Vec<_> = on.objects.iter().filter(|o| o.model == model).collect();
+        assert!(pipes.len() >= 3, "{pipes:?}");
+        for pipe in &pipes {
+            let id = pipe.id.as_ref().unwrap();
+            assert!(
+                id.preset == "culvert" && id.feature.starts_with("11:"),
+                "{id}"
+            );
+        }
+        let told: Vec<_> = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == naves_core::validate::Rule::BridgeCulverted)
+            .collect();
+        assert_eq!(told.len(), 1);
+        let count = format!("built as a fill with {} culvert pipes", pipes.len());
+        assert!(told[0].message.contains(&count), "{told:?}");
     }
 
     #[test]

@@ -13,15 +13,30 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The tree line of a mountain map without tree cover data comes from the drawn forest**: the highest wood of
+  OpenStreetMap and the land cover, instead of a fixed height (2000 m real on a temperate map). The dwarf-pine belt then
+  lies above the wood that is really there. `report.json` names the line and its source (`tree_line_m`,
+  `tree_line_from`), and a mountain map without a tree cover file gets a warning that `naves treecover fetch` gets the
+  measured density. Your own `[[vegetation.band]]` stay as they are.
+- **Mountain pine grows where the map draws it** (alpine profile): drawn scrub from 500 m real below the tree line up is a
+  closed thicket of mountain pine instead of ordinary scrub, and where a map draws such scrub there is no other belt above
+  the trees. Without it the assumed belt keeps to grass. Thickets fill the gaps between the last trees, crests stay free,
+  and single low pines stand in the hollows above the belt. No tree stands on rock or scree of OpenStreetMap from 300 m
+  below the tree line up.
+- **Forests grow on slopes of up to 60 degrees** instead of 45: at full density to 40 degrees, falling to a quarter at 60,
+  or as dense as a tree cover file measures them. No big trees stand above 45 degrees. A `[[fill]]` of your own keeps its
+  limits.
+- **Cliffs are rock**: forest floor, grass, meadow and scrub turn to rock above a slope of 40 to 50 degrees (the limit
+  wanders from place to place). The trees of a steep forest stand on that rock. `report.json` counts the cells
+  (`cliff_cells`).
 - **A paved footpath through a village or a town is pavement, not brown earth**: a `path`, `footway`, `cycleway` or any
   other painted line whose own `surface` tag says paved (`asphalt`, `paved`, `concrete`, paving stones, sett,
-  cobblestone and their variants) is painted with the settlement's tarmac where it runs over a settlement, and stays
-  brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
+  cobblestone and their variants) is painted with the settlement's tarmac where it runs over a settlement or over
+  ground that is tarmac already, and stays brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
   `build/report.json`; where a terrain tile has no material slot left for tarmac the cells are drawn as soil, which
   `ground.merged` counts.
 - **A place where people walk is paved ground**: a `highway=pedestrian` tagged `area=yes` or drawn as a
-  multipolygon, and a `place=square` whose
-  own `surface` says paved are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
+  multipolygon, and a `place=square` whose own `surface` says paved, are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
   roads inside them removed and access roads cut, with the same limits of size and slope. Their own `surface` tag still
   decides (a place tagged `surface=grass` stays grass), and a square of gravel or grass is no lot at all. Nothing of a
   car park is put on them: no parking bays, no parking tag. `roads.lots` in `build/report.json` counts them as
@@ -38,6 +53,19 @@ All notable changes to this project are documented here. The format follows
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.
   Its answers are also closer to the rules, so **some roads, railways and streams lie a little differently with the next
   build**, at a few places by metres; look at your edits of road pieces there.
+- **Streams come down far enough for a pipe under the roads and railways they cross**: up to 4 m instead of 2 m, with
+  a sloped bed before the crossing instead of a fall at the road. Where that is not enough, because the stream ends in
+  a lake or a river right behind the road, the road rises within its grade. Every crossing that still gets no pipe is
+  told by the new finding `water_crossing_closed`, with the height that is missing and why, or with what else is in
+  the way. The beds of streams change near every crossing with the next build.
+- **Streams go on under roads and railways through rows of concrete pipes**, from the bed on one side to the bed on the
+  other and with both mouths open, also where OpenStreetMap has no bridge. Before, most streams ended at a road and began
+  again behind it. Two roads close together have open water between them where at least 6 m of the bed are open there. The pipes are
+  numbered anew: an edit of a pipe (`edits/objects.toml`) may now belong to another one or to none (`orphaned_edit`), so
+  look at yours after the next build. A map without water keeps its pipes as they were.
+- **The main stream of a valley keeps its bridges**: a bridge of OpenStreetMap over the upper course of a river is no longer
+  turned into a fill over pipes. The water comes down under a low deck before the road is raised. `river_closed` is now also
+  told where such a stream has no water under its bridge.
 - Roads lie nearer to their streets at tight bends and follow more of them: a row of pieces that stays near its line is
   preferred over one that swings wide to end at a slightly better heading, and line that a row leaves without a road
   counts against it. A road before a bridge turns towards the deck as early as before.
@@ -872,6 +900,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The road of a ford no longer takes the water of its ford down.** Depending on where the pieces of the road began, the
+  stream at the ford came down by up to half a metre under it.
+- **A map with railways and piped streams but no roads builds again**: its concrete pipes counted as roads, and the build
+  stopped because `binarize` found no road network.
 - **Edits of concrete pipes work**: a pipe under a road, or a slab that carries a road before a short deck,
   is gone when you delete it, and is that one object at its height when you move, turn or replace it. Before, the pipe
   stayed, a moved one stood there twice, and an `orphaned_edit` came with it.

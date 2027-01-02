@@ -126,8 +126,14 @@ fn crown_area(radius_m: f64) -> f64 {
 
 /// The part of the belt's height at an effective height, clamped to 0..1: between the top of the band below (0.0 m
 /// without one) and the top of the belt.
+///
+/// On a map with [`super::mountain::MountainGround`] the part of the height between the tree line and the top of the
+/// belt: its pines also stand below and above the belt.
 pub(super) fn belt_part(input: &VegetationInput<'_>, site: Site) -> f64 {
-    part_of(input.bands, site)
+    input.mountain.map_or_else(
+        || part_of(input.bands, site),
+        |mountain| mountain.belt_part(site.effective_m),
+    )
 }
 
 /// [`belt_part`] of the belt `site.band` of `bands`; 0 for a place in no band and a height that is no number.

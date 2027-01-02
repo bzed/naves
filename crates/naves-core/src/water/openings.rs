@@ -17,6 +17,8 @@ use crate::conform::free_ends;
 use crate::corridor::{Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::profile::RoadStrip;
+use crate::water::BANK_FREEBOARD_M;
+use crate::water::crossings::Part;
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
 use crate::water::pieces::{RIVER_DRAWN_M, profile_at};
@@ -118,6 +120,8 @@ struct Place {
     surface: f64,
     /// Metres from the start of its reach.
     along: f64,
+    /// How far under the surface the ground is dug at most there.
+    deep: f64,
 }
 
 /// The places along the rivers of a map, with the ones next to each along the water.
@@ -129,14 +133,28 @@ struct Places<'a> {
 }
 
 impl<'a> Places<'a> {
-    /// The places on a map of `extent_m`, but not where the water runs in a culvert.
-    fn of(net: &'a FlowNetwork, levels: &Levels, extent_m: f64) -> Places<'a> {
+    /// The places of the rivers and of the parts `bridged` of other waters on a map of `extent_m`, but not where the water
+    /// runs in a culvert.
+    fn of(net: &'a FlowNetwork, levels: &Levels, bridged: &[Part], extent_m: f64) -> Places<'a> {
         let mut places = Places {
             list: Vec::new(),
             reaches: Vec::new(),
             next: Vec::new(),
         };
-        for reach in net.reaches.iter().filter(|r| r.class == WaterClass::River) {
+        for reach in &net.reaches {
+            let river = reach.class == WaterClass::River;
+            let parts: Vec<&Part> = bridged.iter().filter(|p| p.reach == reach.id).collect();
+            if !river && parts.is_empty() {
+                continue;
+            }
+            // the pieces of a river lie this much under the level that was solved, and a small bed is dug no deeper than it is
+            let (drawn, deep) = if river {
+                (RIVER_DRAWN_M, f64::INFINITY)
+            } else {
+                let [.., least] = DIG_M;
+                let water = reach.channel.depth_m - BANK_FREEBOARD_M;
+                (0.0, water.max(least))
+            };
             let Some(knots) = levels.reach_surface.get(&reach.id) else {
                 continue;
             };
@@ -156,16 +174,21 @@ impl<'a> Places<'a> {
                     k += 1.0;
                     let at = (a.0 + along.0 * m, a.1 + along.1 * m);
                     let on_map = |v: f64| v > 0.0 && v < extent_m;
-                    if !(on_map(at.0) && on_map(at.1)) || reach.in_culvert(start + m) {
+                    let along_m = start + m;
+                    let within = |part: &&Part| (part.from_m..=part.to_m).contains(&along_m);
+                    if !(on_map(at.0) && on_map(at.1))
+                        || reach.in_culvert(along_m)
+                        || !(river || parts.iter().any(within))
+                    {
                         continue;
                     }
-                    if let Some(surface) = profile_at(knots, start + m) {
+                    if let Some(surface) = profile_at(knots, along_m) {
                         places.list.push(Place {
                             at,
                             across: (-along.1, along.0),
-                            // the pieces lie this much under the level that was solved
-                            surface: surface - RIVER_DRAWN_M,
-                            along: start + m,
+                            surface: surface - drawn,
+                            along: along_m,
+                            deep,
                         });
                     }
                 }
@@ -290,29 +313,34 @@ fn is_closed(place: &Place, wet: &dyn Fn(Pt, f64) -> bool) -> bool {
     true
 }
 
-/// The stretches of the rivers of `net` on a map of `extent_m` metres with less than a metre of water across them, in the
-/// order of the reaches: `wet` is asked with a place and the height of the river's surface there. A run in a culvert of
-/// OpenStreetMap is none.
+/// The stretches of the rivers of `net`, and of the parts `bridged` of its other waters, on a map of `extent_m` metres with
+/// less than a metre of water across them, in the order of the reaches: `wet` is asked with a place and the height of the
+/// river's surface there. A run in a culvert of OpenStreetMap is none, and a run ends where the parts of its water do.
 #[must_use]
 pub fn closed_rivers(
     net: &FlowNetwork,
     levels: &Levels,
+    bridged: &[Part],
     extent_m: f64,
     wet: &dyn Fn(Pt, f64) -> bool,
 ) -> Vec<Closed> {
-    let places = Places::of(net, levels, extent_m);
+    let places = Places::of(net, levels, bridged, extent_m);
     let closed = places.closed(wet);
     let mut out: Vec<Closed> = Vec::new();
     for (reach, range) in &places.reaches {
         // the runs of closed places of this reach
         let mut runs: Vec<Vec<&Place>> = Vec::new();
         let mut before = None;
+        let follows = |before: Option<usize>, k: usize| {
+            let behind = before.and_then(|before| places.next.get(before));
+            behind.is_some_and(|behind| behind.contains(&k))
+        };
         for k in range.clone() {
             let (Some(place), true) = (places.list.get(k), closed.get(k) == Some(&true)) else {
                 continue;
             };
             match runs.last_mut() {
-                Some(run) if k.checked_sub(1) == before => run.push(place),
+                Some(run) if follows(before, k) => run.push(place),
                 _ => runs.push(vec![place]),
             }
             before = Some(k);
@@ -511,12 +539,13 @@ fn shares(length: f64) -> impl Iterator<Item = f64> {
         .map(move |k| k / count)
 }
 
-/// Leads the rivers of `net` through the places where `ground` closes them.
+/// Leads the rivers of `net`, and the streams in the parts `bridged` of them
+/// ([`crate::water::upper::bridged`]), through the places where `ground` closes them.
 ///
 /// The way goes from vertex to vertex over the shortest ground that is free: at most 10 m from the river's line, not where
 /// `held` (asked with a vertex), not under a track, and under a carriageway of `built` that no deck carries only so far
 /// that the ground lies no more than 0.3 m under it. It is dug to 1.2 m under the river's surface, or to 0.35 m
-/// where the roads leave no more, and the bed beside it as far as they let it: where there is no way, from both sides.
+/// where the roads leave no more (a stream no deeper than its bed), and the bed beside it as far as they let it: where there is no way, from both sides.
 /// Nothing is dug where that opens nothing.
 ///
 /// Under a bridge without a way the road is carried further: up to three slabs of [`Built::slab`] lie under it before an end
@@ -526,6 +555,7 @@ pub fn open_rivers(
     ground: &mut Heightmap,
     net: &FlowNetwork,
     levels: &Levels,
+    bridged: &[Part],
     built: &Built<'_>,
     held: &dyn Fn(usize) -> bool,
 ) -> Opened {
@@ -537,7 +567,7 @@ pub fn open_rivers(
         return out;
     }
     let ends = free_ends(built.decks);
-    let places = Places::of(net, levels, extent);
+    let places = Places::of(net, levels, bridged, extent);
     let closed = places.closed(&|p, surface| ground.sample_game(p.0, p.1) < surface - WET_M);
     for group in places.groups(&closed) {
         let ways = places.ways_out(&group, &closed);
@@ -699,8 +729,9 @@ fn apron(deck: &BridgeSpan, slab: &Slab, from: f64, sign: f64) -> Vec<BridgeSpan
 /// The ground around one closed place.
 #[derive(Clone)]
 struct Site {
-    /// The vertices the way may take, with the height of the water at each and how far it lies from the line.
-    free: BTreeMap<usize, (f64, f64)>,
+    /// The vertices the way may take, with the height of the water at each, how far it lies from the line and how far under
+    /// the water it may be dug.
+    free: BTreeMap<usize, (f64, f64, f64)>,
     reads: Reads,
 }
 
@@ -711,7 +742,7 @@ impl Site {
         built: &Built<'_>,
         held: &dyn Fn(usize) -> bool,
     ) -> Site {
-        let mut free: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+        let mut free: BTreeMap<usize, (f64, f64, f64)> = BTreeMap::new();
         let mut spread = None;
         for place in around {
             let (lo, hi) = spread.unwrap_or((place.at, place.at));
@@ -722,8 +753,8 @@ impl Site {
             for vertex in vertices_within(ground, place.at, ASIDE_M) {
                 let p = place_of(ground, vertex);
                 let far = (p.0 - place.at.0).hypot(p.1 - place.at.1);
-                if far <= ASIDE_M && free.get(&vertex).is_none_or(|&(_, had)| far < had) {
-                    free.insert(vertex, (place.surface, far));
+                if far <= ASIDE_M && free.get(&vertex).is_none_or(|&(_, had, _)| far < had) {
+                    free.insert(vertex, (place.surface, far, place.deep));
                 }
             }
         }
@@ -783,8 +814,11 @@ impl Site {
                     self.dig(ground, vertex, (deep, false), &mut dug);
                 }
                 let dry = way.iter().copied().find(|vertex| {
-                    let surface = self.free.get(vertex).map_or(f64::NEG_INFINITY, |f| f.0);
-                    height(ground, *vertex) > surface - deep / 2.0
+                    let &(surface, _, most) =
+                        self.free
+                            .get(vertex)
+                            .unwrap_or(&(f64::NEG_INFINITY, 0.0, deep));
+                    height(ground, *vertex) > surface - deep.min(most) / 2.0
                 });
                 let Some(dry) = dry else {
                     *changed = dug;
@@ -844,8 +878,8 @@ impl Site {
     /// What it costs to lead the water over `vertex`, in centimetres: a step, what is dug, how far it lies from the line and
     /// how much a carriageway sags. `None` where it cannot be dug.
     fn cost(&self, ground: &Heightmap, vertex: usize, deep: f64) -> Option<u64> {
-        let &(surface, far) = self.free.get(&vertex)?;
-        let down = (height(ground, vertex) - surface + deep).max(0.0);
+        let &(surface, far, most) = self.free.get(&vertex)?;
+        let down = (height(ground, vertex) - surface + deep.min(most)).max(0.0);
         let sag = self.reads.sag_of(vertex, down)?;
         let cost = 100.0 + 100.0 * down + 20.0 * far + 1000.0 * sag;
         #[expect(
@@ -868,8 +902,8 @@ impl Site {
         let mut beds: Vec<(usize, f64)> = self
             .free
             .iter()
-            .filter(|(_, (_, far))| *far <= half)
-            .map(|(&vertex, &(_, far))| (vertex, far))
+            .filter(|(_, (_, far, _))| *far <= half)
+            .map(|(&vertex, &(_, far, _))| (vertex, far))
             .collect();
         beds.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         beds.into_iter().map(|(vertex, _)| vertex).collect()
@@ -883,11 +917,11 @@ impl Site {
         (deep, wider): (f64, bool),
         changed: &mut BTreeMap<usize, f32>,
     ) {
-        let Some(&(surface, _)) = self.free.get(&vertex) else {
+        let Some(&(surface, _, most)) = self.free.get(&vertex) else {
             return;
         };
         let own = height(ground, vertex);
-        let down = (own - surface + deep).min(self.reads.room(vertex, wider));
+        let down = (own - surface + deep.min(most)).min(self.reads.room(vertex, wider));
         if down.is_nan() || down <= WET_M {
             return;
         }

@@ -577,6 +577,18 @@ pub fn clumped_factor(factor: f64, clump: f64) -> f64 {
     (factor + (n - 0.5) * 2.0 * room).clamp(0.0, 1.0)
 }
 
+/// Whether a clump noise of `clump` ([`clump_noise`], or any other noise of one octave) is among the lowest `share` of
+/// its values: in the thinning forest, the gaps that open first.
+pub(super) fn in_deep_gap(clump: f64, share: f64) -> bool {
+    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
+    share > 0.0 && clump <= exceeded_by(&SORTED, one_octave, 1.0, 1.0 - share)
+}
+
+/// A noise of one octave, for the distribution of its values.
+fn one_octave(seed: u64, h: f64, at: (f64, f64)) -> f64 {
+    value_noise(seed, 5, at, 5.0 * h)
+}
+
 /// The wavelengths of the noise of the patches (real metres).
 const PATCH_WAVES_M: (f64, f64) = (120.0, 40.0);
 
