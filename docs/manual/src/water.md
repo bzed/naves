@@ -149,6 +149,14 @@ behind each mouth are laid, since nobody sees the rest. Where another road besid
 Between two roads close together the stream is open where at least 6 m of its bed are; where less is, one row leads it under both. A stream that
 joins another one under a road gets a row of its own. Where the bed lies too close under the road there is no pipe (`water_crossing_closed`).
 
+**The main stream of a valley keeps its bridges.** OpenStreetMap often gives a river its name only further down and draws it as
+a stream above that. The longest way of the water to the place where a river begins is the *upper course* of that river, up to its
+source or the edge of the map. A bridge OpenStreetMap has over it stays a bridge, however low or short: it does not become a fill
+over pipes, as one over a side stream may. Where its deck stands too low, the water comes down under it, by at most 4 m, until half a metre of air is
+left, and only then does the road rise. A bridge model whose deck is so thick that the water would have to come down more than 2 m for it
+is not taken; concrete panels are laid instead. Where the ground beside a short deck closes the stream, it is opened as for a river (below), or, where
+there is no way for that, the stream goes through a row of pipes under the bridge.
+
 Where the ground closes a river, or a `tunnel=culvert` run has no road on it, a pipe 0.8 to 1.6 m wide sticks out of the fill on either side if
 the fill is high and steep enough, up to four one behind the other at a river where the bank covers them.
 

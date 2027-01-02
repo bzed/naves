@@ -144,6 +144,7 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
         &BridgeWater {
             lines: &[stream()],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     );
@@ -245,6 +246,7 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
         &BridgeWater {
             lines: &[stream()],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     );

@@ -1866,6 +1866,7 @@ fn a_spanning_bridge_is_fitted_as_wide_as_its_stretch_whatever_lies_under_it() {
         &BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
         &map.rails,
@@ -1939,6 +1940,7 @@ fn chosen_beside(
         &BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
         &map.rails,
@@ -2090,6 +2092,7 @@ fn a_bridge_that_leaves_nothing_open_is_told_even_beside_an_open_one_of_the_same
         &BridgeWater {
             lines: &[],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
         &map.rails,
@@ -2172,6 +2175,7 @@ fn the_reason_of_a_fill_joined_of_two_ways_is_told() {
             &BridgeWater {
                 lines: &[],
                 in_water: &|_| false,
+                upper: &[],
             },
             &[],
             &map.rails,

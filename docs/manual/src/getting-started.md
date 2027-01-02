@@ -777,7 +777,7 @@ footprint of the fill (the road's width plus, on each side, the fill's run at th
 earthworks, 0.667) over the scaled pipe's length, rounded up, at least one.
 
 A bridge 6 m or more above the stream, one
-over a river, a canal, a wider stream or a water area, and any bridge in an install without the concrete pipe keep
+over a river, the [upper course of a river](water.md#crossings), a canal, a wider stream or a water area, and any bridge in an install without the concrete pipe keep
 their bridge. The report says so with `bridge_culverted`, and `build/report.json` lists the bridge with kind
 `culvert`, with each crossing's pipe scale and bottom height.
 

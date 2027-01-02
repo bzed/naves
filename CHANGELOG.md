@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   again behind it. Two roads close together have open water between them where at least 6 m of the bed are open there. The pipes are
   numbered anew: an edit of a pipe (`edits/objects.toml`) may now belong to another one or to none (`orphaned_edit`), so
   look at yours after the next build. A map without water keeps its pipes as they were.
+- **The main stream of a valley keeps its bridges**: a bridge of OpenStreetMap over the upper course of a river is no longer
+  turned into a fill over pipes. The water comes down under a low deck before the road is raised. `river_closed` is now also
+  told where such a stream has no water under its bridge.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.

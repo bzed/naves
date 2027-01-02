@@ -551,9 +551,9 @@ wheel would fall in. It also comes where you deleted, replaced or moved away a s
 short deck ([water](water.md#crossings)): reset that edit.
 
 **`river_closed` (warning)**
-A river has no water to see over more than 2 m of its line. Mostly the ground of roads and tracks closes it, under a bridge that is
+A river, or the upper course of one under a bridge, has no water to see over more than 2 m of its line. Mostly the ground of roads and tracks closes it, under a bridge that is
 short for the river or between roads that run close beside each other, and there was no way to dig it open without a hole in a road
-([water](water.md#crossings)). The finding names the river, how many metres, and whether a pipe lies there (it may be on one side
+([water](water.md#crossings)). The finding names the river or stream, how many metres, and whether a pipe lies there (it may be on one side
 only) or the river just stops and goes on behind. A larger `terrain_size` has fewer such places. In OpenStreetMap a longer bridge or a river drawn further
 from the road helps.
 
@@ -1242,7 +1242,8 @@ an error. Water under a bridge keeps it a bridge whatever its height, and so doe
 **`bridge_culverted`: "Bridge 245085906 stood 4.0 m above the stream: built as a fill with 5 culvert pipes"**
 A road tagged as a bridge crosses only small water (a stream, ditch or drain of at most 2.5 m) and its line stands
 less than **6 m** above the original ground at the water; there is no lower limit, a bridge level with the ground
-counts. It is not built as a bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is
+counts. A bridge over the [upper course of a river](water.md#crossings) is the exception: it stays a bridge ("no culvert: ... is
+the upper course of a river"). Every other one is not built as a bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is
 wide, the number is in the message) carry the water under it. With the water on its map they lie in a row on the bed of the stream
 ([Crossings](water.md#crossings)). Without it the terrain is not cut for them: a pipe is scaled down
 to the room under the road (never narrower than the stream), and the message then adds the scale ("... with 5 culvert

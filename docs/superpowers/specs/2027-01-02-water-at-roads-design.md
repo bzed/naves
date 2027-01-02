@@ -101,6 +101,17 @@ begins; the same arm is followed upstream to its source or the edge of the map. 
 (`bridgekind::culvert`) refuses it, and when it stands too low the water takes caps from the deck's underside less
 `WATER_CLEARANCE_ROW_M` with the same 4 m, before the road is raised. A side stream may still get a pipe.
 
+Measuring it on the example showed what else such a bridge needs:
+
+- It takes no model so thick that the water would have to come down more than `REACH_LOWER_MAX_M` for it (one of 4.3 m was
+  chosen for a deck 2 m over the water); concrete panels are the next choice.
+- A bridge scaled to a few metres leaves the ground of its road in the stream. That ground is opened as at a river, up to
+  20 m to either side of the bridge and no deeper than the stream's own bed.
+- Where the deck is too short even for that, a row of pipes as in section 2 runs under the bridge, which stays. So that it
+  fits, the water under a thin deck also leaves the room of a pipe under the road beside it, with 0.1 m in reserve because the grid solve
+  may lay that road a little lower than the joint one.
+- The upper course is not followed through a lake.
+
 ### 4. Joints of streambed pieces (#144)
 
 1. **Smooth bed.** The profile of a small stream, after all caps, is eased so that the slope changes by at most 10°

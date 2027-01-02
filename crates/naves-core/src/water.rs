@@ -26,6 +26,7 @@ pub mod pieces;
 pub mod pipes;
 pub mod spurs;
 pub mod stands;
+pub mod upper;
 pub mod wet;
 
 use std::collections::{BTreeMap, BTreeSet};

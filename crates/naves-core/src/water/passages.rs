@@ -89,9 +89,9 @@ pub struct Closed {
 }
 
 /// The reaches of a network by id.
-type ById<'a> = BTreeMap<&'a str, (usize, &'a Reach)>;
+pub(super) type ById<'a> = BTreeMap<&'a str, (usize, &'a Reach)>;
 
-fn by_id(net: &FlowNetwork) -> ById<'_> {
+pub(super) fn by_id(net: &FlowNetwork) -> ById<'_> {
     net.reaches
         .iter()
         .enumerate()
@@ -101,7 +101,7 @@ fn by_id(net: &FlowNetwork) -> ById<'_> {
 
 /// The level the bank top of `reach` may not go under for a crossing, so that the water it flows into keeps its own, and
 /// that water: the next lake, or the next reach of a larger class.
-fn held_by(reaches: &ById<'_>, levels: &Levels, reach: &Reach) -> Option<(f64, Cause)> {
+pub(super) fn held_by(reaches: &ById<'_>, levels: &Levels, reach: &Reach) -> Option<(f64, Cause)> {
     let mut at = reach;
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     while seen.insert(&at.id) && !at.cut {
@@ -184,14 +184,58 @@ fn lowest_between(road: &[(f64, f64)], from: f64, to: f64) -> Option<f64> {
 }
 
 /// The caps at the knots of the reaches, with what they are made from.
-struct Lowered<'a> {
+pub(super) struct Lowered<'a> {
     net: &'a FlowNetwork,
     first: &'a Levels,
     arriving: Vec<Vec<usize>>,
-    caps: BTreeMap<String, Vec<f64>>,
+    pub(super) caps: BTreeMap<String, Vec<f64>>,
 }
 
-impl Lowered<'_> {
+impl<'a> Lowered<'a> {
+    pub(super) fn of(net: &'a FlowNetwork, first: &'a Levels) -> Lowered<'a> {
+        Lowered {
+            net,
+            first,
+            arriving: arriving_at(net),
+            caps: BTreeMap::new(),
+        }
+    }
+
+    /// Caps the bank top of the reach `reach`, the one at `index` of the network, from `span.0` to `span.1` metres along it:
+    /// each knot at what `wanted` gives for the metres between the knots beside it, by no more than
+    /// [`CROSSING_LOWER_MAX_M`]. What lies up the water follows on a slope.
+    pub(super) fn take_down(
+        &mut self,
+        (index, reach): (usize, &Reach),
+        span: (f64, f64),
+        wanted: &dyn Fn(f64, f64) -> f64,
+    ) {
+        // the knots on either side of the ends count too, so that the line between them lies low enough
+        let knots = self.knots(&reach.id);
+        let from = knots
+            .partition_point(|&(at, _)| at <= span.0)
+            .saturating_sub(1);
+        let to = knots
+            .partition_point(|&(at, _)| at < span.1)
+            .min(knots.len().saturating_sub(1));
+        let mut first_top = None;
+        for knot in from..=to {
+            let knots = self.knots(&reach.id);
+            let Some(&(along, top)) = knots.get(knot) else {
+                continue;
+            };
+            let before = knot.checked_sub(1).and_then(|k| knots.get(k));
+            let after = knots.get(knot + 1);
+            let wanted = wanted(before.map_or(along, |k| k.0), after.map_or(along, |k| k.0));
+            let cap = wanted.max(top - CROSSING_LOWER_MAX_M);
+            self.cap(&reach.id, knot, cap);
+            first_top.get_or_insert(cap.min(top));
+        }
+        if let Some(top) = first_top {
+            self.slope_up(index, from, top);
+        }
+    }
+
     fn knots(&self, reach: &str) -> &[(f64, f64)] {
         self.first
             .reach_bank_top
@@ -288,12 +332,7 @@ pub fn pipe_caps(
     let _span = tracing::debug_span!("fn.water.pipe_caps").entered();
     let reaches = by_id(net);
     let built = Built::of(stands);
-    let mut lowered = Lowered {
-        net,
-        first,
-        arriving: arriving_at(net),
-        caps: BTreeMap::new(),
-    };
+    let mut lowered = Lowered::of(net, first);
     for passage in passages {
         let parts: Vec<_> = passage
             .parts
@@ -313,41 +352,15 @@ pub fn pipe_caps(
         };
         for (part, index, reach, road) in parts {
             let floor = held_by(&reaches, first, reach).map_or(f64::NEG_INFINITY, |held| held.0);
-            // the knots on either side of the ends count too, so that the line between them lies low enough
-            let knots = lowered.knots(&part.reach);
             let places = || road.iter().map(|&(along, _)| along);
-            let (from_m, to_m) = (
+            let span = (
                 places().fold(part.from_m, f64::min),
                 places().fold(part.to_m, f64::max),
             );
-            let from = knots
-                .partition_point(|&(at, _)| at <= from_m)
-                .saturating_sub(1);
-            let to = knots
-                .partition_point(|&(at, _)| at < to_m)
-                .min(knots.len().saturating_sub(1));
-            let mut first_top = None;
-            for knot in from..=to {
-                let knots = lowered.knots(&part.reach);
-                let Some(&(along, top)) = knots.get(knot) else {
-                    continue;
-                };
-                let before = knot.checked_sub(1).and_then(|k| knots.get(k));
-                let after = knots.get(knot + 1);
-                let over = lowest_between(
-                    &road,
-                    before.map_or(along, |k| k.0),
-                    after.map_or(along, |k| k.0),
-                )
-                .unwrap_or(lowest);
-                let wanted = (over - PIPE_ROOM_M + reach.channel.depth_m).max(floor);
-                let cap = wanted.max(top - CROSSING_LOWER_MAX_M);
-                lowered.cap(&part.reach, knot, cap);
-                first_top.get_or_insert(cap.min(top));
-            }
-            if let Some(top) = first_top {
-                lowered.slope_up(index, from, top);
-            }
+            lowered.take_down((index, reach), span, &|before, after| {
+                let over = lowest_between(&road, before, after).unwrap_or(lowest);
+                (over - PIPE_ROOM_M + reach.channel.depth_m).max(floor)
+            });
         }
     }
     lowered.caps

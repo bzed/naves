@@ -1691,6 +1691,18 @@ fn water_as_built(
     lines_as_built(lines, &moved_reaches(network, &built))
 }
 
+/// The lines of `network` that are the upper course of a river, as the corridor step left them (`moved`).
+fn upper_as_built(
+    network: Option<&FlowNetwork>,
+    moved: WaterMoves<'_>,
+) -> Vec<Vec<naves_core::corridor::Pt>> {
+    let (moved_lines, moved_nodes) = water_line_map(moved);
+    network.map_or_else(Vec::new, |network| {
+        let built = network.clone().with_lines(&moved_lines, &moved_nodes);
+        naves_core::water::upper::upper_lines(&built)
+    })
+}
+
 /// The bridges of the roads of `graph`, which hold the water where it crosses them. A bridge that is built as a fill over
 /// pipes is one of them: its pipes are fitted to the crossing already, and would lie beside water that moved.
 fn bridges_over_water(
@@ -1899,13 +1911,15 @@ fn water_plan(
 
 /// Takes the water of `plan` down under the roads, tracks and lots that are built (`built` strips and `lots`): the levels
 /// are solved again with the caps they put on them ([`naves_core::water::stands`]), and the planes of the lakes laid on
-/// those. The road of a ford is in the water on purpose and caps nothing there.
+/// those. The road of a ford is in the water on purpose and caps nothing there. `decks` are the bridges
+/// ([`decks_over`]), which the upper course of a river comes down under.
 ///
 /// The heights of the roads are solved before, tied to the first levels, and do not change.
 fn lower_under_roads(
     plan: &mut WaterPlan,
     built: &[RoadStrip],
     lots: &[AreaPatch],
+    decks: &[naves_core::water::upper::DeckOver],
     base: &Heightmap,
     catalog: &PieceCatalog,
     progress: &dyn Fn(&str),
@@ -1938,7 +1952,8 @@ fn lower_under_roads(
         &plan.passages,
         &stands,
     );
-    for (reach, held) in plan.held.reaches.iter().chain(&room) {
+    let air = naves_core::water::upper::deck_caps(&plan.network, &plan.levels, decks);
+    for (reach, held) in plan.held.reaches.iter().chain(&room).chain(&air) {
         match caps.reaches.get_mut(reach) {
             Some(tops) => {
                 for (top, held) in tops.iter_mut().zip(held) {
@@ -2208,6 +2223,46 @@ fn water_under_decks(
     naves_core::water::bridges::under_bridges(&join_rails(graph, rails), water, &|stretch| {
         deck_thickness(catalog, stretch)
     })
+}
+
+/// [`water_under_decks`] as the road heights are solved over it: the upper course of a river comes down under its bridges
+/// before the road goes up ([`naves_core::water::upper::give_way`]).
+fn decks_the_water_gives_way_for(
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    water: &naves_core::water::beds::Water<'_>,
+    catalog: &PieceCatalog,
+) -> Vec<naves_core::water::bridges::WaterUnderDeck> {
+    let mut decks = water_under_decks(graph, rails, water, catalog);
+    naves_core::water::upper::give_way(water, &mut decks);
+    decks
+}
+
+/// The bridges of `graph` and of the railways `rails` as they are built over the water of `plan`.
+fn decks_over(
+    plan: &WaterPlan,
+    (graph, rails): (&RoadGraph, &naves_core::roadnet::Rails),
+    (roads, strips): (&[PlacedRoad], &[RoadStrip]),
+    track: Option<&RailTrack>,
+    catalog: &PieceCatalog,
+) -> Vec<naves_core::water::upper::DeckOver> {
+    let decks = water_under_decks(graph, rails, &plan.water(), catalog);
+    let rail_pieces: Vec<PlacedRoad> = track
+        .map(|track| track.chains.iter().flatten().cloned().collect())
+        .unwrap_or_default();
+    let rail_strips = track.map_or(&[][..], |track| &track.strips);
+    water_clearances(roads, strips, &decks)
+        .into_iter()
+        .chain(water_clearances(&rail_pieces, rail_strips, &decks))
+        .map(|(station, reached)| {
+            let underside_m = station.surface + reached;
+            naves_core::water::upper::DeckOver {
+                at: station.at,
+                underside_m,
+                road_m: underside_m + station.thickness,
+            }
+        })
+        .collect()
 }
 
 /// The `water_clearance` findings of the bridges over water whose model's thickness is unknown.
@@ -2776,6 +2831,7 @@ fn open_rivers(
         ground,
         &water.network,
         &water.levels,
+        &water.bridged(),
         &built,
         &held,
     );
@@ -3198,6 +3254,117 @@ fn edit_laid_last(
     }
 }
 
+/// What the rows of pipes are laid for, and what they lie under.
+struct PipedWater {
+    passages: Vec<naves_core::water::crossings::Passage>,
+    spans: naves_core::water::crossings::Spans,
+    stands: Vec<naves_core::water::stands::Stand>,
+}
+
+/// The passages of the `plan` of `roads`, and with them the bridges over the upper course of a river whose ground is still
+/// `closed`: their deck is too short for an opening on this terrain, and the water goes through pipes under it.
+fn piped_water(
+    roads: &Roads,
+    plan: &WaterPlan,
+    catalog: &PieceCatalog,
+    closed: &[naves_core::water::openings::Closed],
+) -> PipedWater {
+    use naves_core::water::crossings::{CrossingKind, Part, Passage, ReachSpan};
+    let mut piped = PipedWater {
+        passages: plan.passages.clone(),
+        spans: plan.spans.clone(),
+        stands: plan.stands.clone(),
+    };
+    for place in closed {
+        if is_river(plan, &place.reach) {
+            continue;
+        }
+        let beside = |along: f64| (place.from_m - along).max(along - place.to_m).max(0.0);
+        let Some(crossing) = plan
+            .crossings
+            .iter()
+            .filter(|c| matches!(c.kind, CrossingKind::Bridge { .. }) && c.reach == place.reach)
+            .min_by(|a, b| beside(a.along_m).total_cmp(&beside(b.along_m)))
+        else {
+            continue;
+        };
+        let spans = piped.spans.entry(place.reach.clone()).or_default();
+        spans.push(ReachSpan::left_out(place.from_m, place.to_m));
+        spans.sort_by(|a, b| a.from_m.total_cmp(&b.from_m));
+        piped.passages.push(Passage {
+            crossing: crossing.clone(),
+            parts: vec![Part {
+                reach: place.reach.clone(),
+                from_m: place.from_m,
+                to_m: place.to_m,
+            }],
+            line: Vec::new(),
+            half_m: 0.0,
+        });
+    }
+    if piped.passages.len() > plan.passages.len() {
+        piped.stands.extend(decks_over_pipes(roads, plan, catalog));
+    }
+    piped
+}
+
+/// How far to either side of a place under a deck the deck lies over a pipe, in metres.
+const DECK_HALF_M: f64 = 4.0;
+
+/// The bridges of `roads` over the water of `plan` as what the pipes lie under: a pipe ends below the deck.
+fn decks_over_pipes(
+    roads: &Roads,
+    plan: &WaterPlan,
+    catalog: &PieceCatalog,
+) -> Vec<naves_core::water::stands::Stand> {
+    let none = naves_core::roadnet::Rails::default();
+    let track = roads.rail_track.as_ref();
+    decks_over(
+        plan,
+        (&roads.graph, track.map_or(&none, |track| &track.rails)),
+        (&roads.net.roads, &roads.profiles.strips),
+        track,
+        catalog,
+    )
+    .into_iter()
+    .map(|deck| naves_core::water::stands::Stand {
+        at: deck.at,
+        // the cover a pipe keeps under a road is not needed under a deck
+        height_m: deck.underside_m + naves_core::bridgekind::COVER_M,
+        half_m: DECK_HALF_M,
+    })
+    .collect()
+}
+
+/// Whether the reach `id` of the `plan` is a river.
+fn is_river(plan: &WaterPlan, id: &str) -> bool {
+    let reach = plan.network.reaches.iter().find(|reach| reach.id == id);
+    reach.is_some_and(|reach| reach.class == naves_core::corridor::WaterClass::River)
+}
+
+/// The stretches of more than [`CLOSED_TOLD_M`] where the `ground` closes a river of the `plan`, or the upper course of one
+/// under a bridge, so that nothing of the `water` is seen.
+fn closed_waters(
+    plan: &WaterPlan,
+    water: &naves_core::water::wet::Sheets<'_>,
+    ground: &Heightmap,
+) -> Vec<naves_core::water::openings::Closed> {
+    let extent = f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m);
+    let mut closed = naves_core::water::openings::closed_rivers(
+        &plan.network,
+        &plan.levels,
+        &plan.bridged(),
+        extent,
+        &|p, _| {
+            water
+                .at(p)
+                .is_some_and(|(surface, _)| surface > ground.sample_game(p.0, p.1))
+        },
+    );
+    closed.retain(|place| place.to_m - place.from_m > CLOSED_TOLD_M);
+    closed
+}
+
 /// The rows of pipes that lead the water of the plan of `roads` under its roads and tracks
 /// ([`naves_core::water::pipes`]) on the finished `ground`; `sheets` is the water that is laid.
 fn water_pipes(
@@ -3205,20 +3372,21 @@ fn water_pipes(
     sheets: &[naves_core::water::wet::WaterSheet],
     ground: &Heightmap,
 ) -> Vec<naves_core::water::pipes::PipeRow> {
-    let (Some(plan), Some(pipe)) = (
-        roads.water.as_ref(),
-        roads.catalog.as_ref().and_then(|catalog| catalog.pipe()),
-    ) else {
+    let (Some(plan), Some(catalog)) = (roads.water.as_ref(), roads.catalog.as_ref()) else {
+        return Vec::new();
+    };
+    let Some(pipe) = catalog.pipe() else {
         return Vec::new();
     };
     let water = naves_core::water::wet::Sheets::of(sheets);
+    let piped = piped_water(roads, plan, catalog, &closed_waters(plan, &water, ground));
     naves_core::water::pipes::pipe_rows(
         &plan.network,
         &plan.levels,
-        &plan.passages,
-        &plan.spans,
+        &piped.passages,
+        &piped.spans,
         pipe,
-        &naves_core::water::stands::Built::of(&plan.stands),
+        &naves_core::water::stands::Built::of(&piped.stands),
         &|p| ground.sample_game(p.0, p.1),
         &|p| {
             water
@@ -3277,12 +3445,14 @@ fn water_mouths(
             .at(p)
             .is_some_and(|(surface, _)| surface > ground.sample_game(p.0, p.1))
     };
-    let extent = f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m);
-    let mut closed =
-        naves_core::water::openings::closed_rivers(&plan.network, &plan.levels, extent, &|p, _| {
-            seen(p)
-        });
-    closed.retain(|place| place.to_m - place.from_m > CLOSED_TOLD_M);
+    let mut closed = closed_waters(plan, &water, ground);
+    // what goes through pipes under a bridge goes on
+    closed.retain(|place| {
+        is_river(plan, &place.reach)
+            || !taken.iter().any(|part| {
+                part.reach == place.reach && part.from_m < place.to_m && part.to_m > place.from_m
+            })
+    });
     // a river runs into the ground where it is closed, whatever its crossings take
     let mut spans = plan.spans.clone();
     for reach in &plan.network.reaches {
@@ -3344,7 +3514,7 @@ fn closed_water_findings(
                 rule: Rule::RiverClosed,
                 at: place.at,
                 message: format!(
-                    "The river {} has no water over {length:.0} m: {}",
+                    "The river or stream {} has no water over {length:.0} m: {}",
                     place.reach,
                     if beside {
                         "it runs through the ground in a pipe there"
@@ -3678,7 +3848,7 @@ fn place_once_rails_shared(
         let water_ties: Vec<naves_core::corridor::BankTie> =
             banks.iter().filter(|tie| tie.water).cloned().collect();
         let decks = water.map_or_else(Vec::new, |water| {
-            water_under_decks(
+            decks_the_water_gives_way_for(
                 graph,
                 &naves_core::roadnet::Rails::default(),
                 water,
@@ -3717,7 +3887,7 @@ fn place_once_rails_shared(
     );
     ties.extend_from_slice(rails.branch_ties);
     let decks = water.map_or_else(Vec::new, |water| {
-        water_under_decks(graph, rails.rails, water, catalog)
+        decks_the_water_gives_way_for(graph, rails.rails, water, catalog)
     });
     let (profiles, junctions) = solve_clearing_water(
         &joint, base, &junctions, &side, &joined, &thickness, &ties, banks, &decks,
@@ -4187,6 +4357,7 @@ fn fitted_graph_until(
     let water = BridgeWater {
         lines: bridge_water,
         in_water,
+        upper: &[],
     };
     let (flat, levelled) = level_low_crossings(&flat, &ground, &water);
     // the ramp that brought one of the two roads up to the other is not needed at a level crossing any more
@@ -4364,9 +4535,11 @@ fn fitted_graph_until(
     let (water_lines, water_nodes) = moved_water;
     // the one place where the drawn water lines become the built ones: every reader after the step reads these
     let water_as_built = water_as_built(bridge_water, network, (&water_lines, &water_nodes));
+    let upper = upper_as_built(network, (&water_lines, &water_nodes));
     let water = BridgeWater {
         lines: &water_as_built,
         in_water,
+        upper: &upper,
     };
     let (graph, bridges) = {
         let _span = tracing::debug_span!("stage.bridges").entered();
@@ -4741,6 +4914,11 @@ impl WaterPlan {
     /// The water the height solves read.
     fn water(&self) -> naves_core::water::beds::Water<'_> {
         naves_core::water::beds::Water::of(&self.network, &self.levels)
+    }
+
+    /// The parts of the upper courses of the rivers under their bridges.
+    fn bridged(&self) -> Vec<naves_core::water::crossings::Part> {
+        naves_core::water::upper::bridged(&self.network, &self.crossings, &self.spans)
     }
 }
 
@@ -5399,6 +5577,7 @@ fn plan_roads_from(
                         &BridgeWater {
                             lines: &water_as_built,
                             in_water: &water_test(lakes, frame),
+                            upper: &[],
                         },
                         &levelled,
                         (&rivers, &mut refused_roads),
@@ -9834,7 +10013,12 @@ fn place_roads(
         .map(|track| track.bed_strips(&track.strips, true))
         .unwrap_or_default();
     if let (Some(water), Some(catalog)) = (no_roads_water.as_mut(), no_roads_catalog.as_ref()) {
-        lower_under_roads(water, &tracks_alone, &[], base, catalog, progress);
+        let track = alone.as_ref().and_then(|alone| alone.0.as_ref());
+        let decks = track.map_or_else(Vec::new, |track| {
+            let bridges = (&RoadGraph::default(), &track.rails);
+            decks_over(water, bridges, (&[], &[]), Some(track), catalog)
+        });
+        lower_under_roads(water, &tracks_alone, &[], &decks, base, catalog, progress);
     }
     let dug = Dug::dig(no_roads_water, base, (&tracks_alone, &[]), progress);
     if !has_roads {
@@ -9975,7 +10159,22 @@ fn place_roads(
         .collect();
     let mut plan_water = plan.water;
     if let Some(water) = plan_water.as_mut() {
-        lower_under_roads(water, &built, &lot_patches, base, &catalog, progress);
+        let decks = decks_over(
+            water,
+            (&plan.graph, &plan.rails),
+            (&net.roads, &profiles.strips),
+            rail_track.as_ref(),
+            &catalog,
+        );
+        lower_under_roads(
+            water,
+            &built,
+            &lot_patches,
+            &decks,
+            base,
+            &catalog,
+            progress,
+        );
     }
     let dug = Dug::dig(plan_water, base, (&built, &lot_patches), progress);
     // what the height solves hold: the hand's vertices and the beds', and the beds apart from them

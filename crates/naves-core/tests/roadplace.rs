@@ -583,6 +583,7 @@ fn place_fitted(features: &[Feature]) -> PlacedNetwork {
                 intermittent: false,
             }],
             in_water: &|_| false,
+            upper: &[],
         },
         &[],
     );

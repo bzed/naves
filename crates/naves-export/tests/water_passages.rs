@@ -16,6 +16,7 @@ use common::{project_on, quiet, setup};
 use naves_core::culvert::PIPE_PRESET;
 use naves_core::project::HeightSolve;
 use naves_core::validate::{Rule, Violation};
+use naves_core::water::crossings::CrossingKind;
 use naves_core::water::passages::{PIPE_MIN_M, PIPE_ROOM_M};
 use naves_core::water::wet::Sheets;
 use naves_export::generate::{Generated, Stages, WaterBuilt, generate_with};
@@ -32,8 +33,21 @@ fn built(
     ways: &[Way],
     solve: HeightSolve,
 ) -> Generated {
+    built_on(1, ground, nodes, ways, solve)
+}
+
+/// [`built`] on a terrain of cells `coarser` times as wide.
+fn built_on(
+    coarser: u32,
+    ground: impl Fn(f64, f64) -> f64,
+    nodes: &[(i64, f64, f64)],
+    ways: &[Way],
+    solve: HeightSolve,
+) -> Generated {
     let (_dir, env, proj) = setup();
     let mut p = project_on(&proj, ground, nodes, ways);
+    p.grid.terrain_size /= coarser;
+    p.grid.land_size /= coarser;
     p.roads.height_solve = solve;
     let stages = Stages {
         water: true,
@@ -400,4 +414,133 @@ fn without_water_on_the_map_the_water_stage_changes_nothing() {
         (on.objects, on.heights, on.pitches, on.heightmap)
     };
     assert_eq!(of(true), of(false));
+}
+
+/// A stream that is a river from y = 350 on, a side stream that joins it there, and a road over both with the bridges
+/// OpenStreetMap has for it.
+fn valley_with_two_bridges() -> (Vec<(i64, f64, f64)>, Vec<Way>) {
+    let nodes = vec![
+        (1, 500.0, 800.0),
+        (2, 500.0, 350.0),
+        (3, 500.0, 200.0),
+        (4, 650.0, 560.0),
+        (5, 200.0, 500.0),
+        (6, 495.0, 500.0),
+        (7, 505.0, 500.0),
+        (8, 602.0, 500.0),
+        (9, 612.0, 500.0),
+        (10, 800.0, 500.0),
+    ];
+    let road = || vec![("highway", "tertiary")];
+    let bridge = || vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")];
+    let ways = vec![
+        (10, vec![1, 2], vec![("waterway", "stream")]),
+        (11, vec![2, 3], vec![("waterway", "river")]),
+        (12, vec![4, 2], vec![("waterway", "stream")]),
+        (20, vec![5, 6], road()),
+        (21, vec![6, 7], bridge()),
+        (22, vec![7, 8], road()),
+        (23, vec![8, 9], bridge()),
+        (24, vec![9, 10], road()),
+    ];
+    (nodes, ways)
+}
+
+#[test]
+fn the_upper_course_of_a_river_keeps_its_bridge_and_a_side_stream_gets_a_pipe() {
+    let (nodes, ways) = valley_with_two_bridges();
+    for solve in SOLVES {
+        let on = built(|_, y| (y - 500.0) * 0.02, &nodes, &ways, solve);
+        let crossing = |way: &str| {
+            let water = water(&on);
+            let on_it = |c: &&naves_core::water::crossings::WaterCrossing| {
+                c.reach.starts_with(&format!("{way}#"))
+            };
+            water.crossings.iter().find(on_it).unwrap().clone()
+        };
+        let (main, side) = (crossing("10"), crossing("12"));
+        assert_eq!(
+            main.kind,
+            CrossingKind::Bridge { added: false },
+            "{solve:?}"
+        );
+        assert_eq!(side.kind, CrossingKind::Culvert, "{solve:?}");
+        let all: Vec<Laid> = (20..=24).flat_map(|way| pipes(&on, way)).collect();
+        assert_flows(&on, &all, &format!("the side stream {solve:?}"));
+        for pipe in &all {
+            assert!(
+                (pipe.at.0 - main.at.0).abs() > 40.0,
+                "{solve:?}: a pipe under the bridge {pipe:?}"
+            );
+        }
+        // the water under the deck is open, and has come down for it instead of the road going up
+        let sheets = Sheets::of(&water(&on).sheets);
+        let ground = on.heightmap.sample_game(main.at.0, main.at.1);
+        let (surface, _) = sheets.at(main.at).unwrap();
+        assert!(surface > ground, "{solve:?}: {surface:.2} {ground:.2}");
+        let room = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::WaterClearance)
+            .filter_map(|v| {
+                let (_, rest) = v.message.split_once("stands ")?;
+                rest.split_once(" m")?.0.parse::<f64>().ok()
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(room > 0.45, "{solve:?}: {room:.2} m under the deck");
+        // (the grid solve lifts every bridge over water by more than it is asked for, one over any water)
+        if solve == HeightSolve::Joints {
+            let before = f64::from(on.dem.sample(main.at.0, main.at.1).height);
+            let raised = line_height(&on, main.at) - before;
+            assert!(raised < 0.3, "raised {raised:.2} m");
+        }
+    }
+}
+
+#[test]
+fn a_bridge_too_short_to_open_the_ground_under_it_stands_over_a_pipe() {
+    // the road forks at both ends of the bridge, so that no model is longer than it, and on a terrain of 4 m a cell the
+    // water, which crosses askew, finds no way beside the carriageways
+    let nodes = [
+        (1, 750.0, 750.0),
+        (2, 350.0, 350.0),
+        (3, 200.0, 200.0),
+        (4, 200.0, 500.0),
+        (5, 499.0, 500.0),
+        (6, 501.0, 500.0),
+        (7, 800.0, 500.0),
+        (8, 480.0, 700.0),
+        (9, 520.0, 300.0),
+    ];
+    let bridge = vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")];
+    let ways: Vec<Way> = vec![
+        (10, vec![1, 2], vec![("waterway", "stream")]),
+        (11, vec![2, 3], vec![("waterway", "river")]),
+        (20, vec![4, 5], vec![("highway", "tertiary")]),
+        (21, vec![5, 6], bridge),
+        (22, vec![6, 7], vec![("highway", "tertiary")]),
+        (23, vec![5, 8], vec![("highway", "tertiary")]),
+        (24, vec![6, 9], vec![("highway", "tertiary")]),
+    ];
+    for solve in SOLVES {
+        let on = built_on(2, |_, y| (y - 500.0) * 0.02, &nodes, &ways, solve);
+        let main = water(&on)
+            .crossings
+            .iter()
+            .find(|c| c.reach.starts_with("10#"))
+            .unwrap();
+        assert_eq!(
+            main.kind,
+            CrossingKind::Bridge { added: false },
+            "{solve:?}"
+        );
+        let row: Vec<Laid> = (20..=22).flat_map(|way| pipes(&on, way)).collect();
+        assert_flows(&on, &row, &format!("{solve:?}"));
+        let closed: Vec<_> = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RiverClosed)
+            .collect();
+        assert!(closed.is_empty(), "{solve:?}: {closed:?}");
+    }
 }
