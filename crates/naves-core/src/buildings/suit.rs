@@ -25,8 +25,8 @@
 //! ones within 200 m in reality, where there are three; else three in a town and two anywhere else. A hall (an
 //! industrial building, a warehouse, a workshop, a barn, a stable, a greenhouse) goes by its height instead: 4 m for
 //! each of those storeys with a tag of its own, else [`HALL_VILLAGE_M`] in a village and [`HALL_TOWN_M`] in a town, and
-//! as high as it is where it stands outside both. A church, a castle, a station and the plant of a works are as high
-//! as they are.
+//! as high as it is where it stands outside both. A church, a castle, a school, a hospital, a station and the plant of
+//! a works are as high as they are: one can tell them only by their own model.
 
 use std::collections::BTreeSet;
 use std::f64::consts::FRAC_1_SQRT_2;
@@ -149,6 +149,8 @@ impl Suits {
             | Category::Chapel
             | Category::Castle
             | Category::Palace
+            | Category::School
+            | Category::Hospital
             | Category::Station
             | Category::Special => true,
             // the plant of a works is as high as it is

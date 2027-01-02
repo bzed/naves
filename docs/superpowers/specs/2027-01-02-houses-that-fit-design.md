@@ -51,7 +51,9 @@ building whose tags name that purpose, never to fill a gap).
    village, 12 m in a town, none on a farm or alone; with a tag 4 m a storey (9 m at least), on a farm
    and alone too. Nine and not eight, because the plain halls and
    cowsheds of the game are 8.2 to 8.6 m high and one barn alone is lower. Where nothing is low enough the lowest is taken.
-   What stands in for a model later is no higher than that, or than two storeys and 9 m.
+   What stands in for a model later is no higher than that, or than two storeys and 9 m. Churches, castles, schools, clinics,
+   stations and the plant of a works have no limit: one can tell them only by their own model, and their size is held to the
+   building's already.
 8. A large lone building without a use is a barn only within 100 m of farmland or a farmyard, else a large house.
 9. Large models on a slope cost by the fall of the ground under them, so that a smaller one wins: each metre beyond the first,
    or beyond the depth of the foundation, costs a point of the score (the size counts four), and models down to half the sides

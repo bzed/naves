@@ -676,6 +676,35 @@ fn halls_keep_to_the_height_of_their_place_and_churches_to_none() {
 }
 
 #[test]
+fn a_school_and_a_clinic_keep_their_own_model_whatever_its_storeys() {
+    // one can tell a school from an office block only by its model: it stays one where it has the size of the building
+    for (tag, own) in [
+        ("school", Category::School),
+        ("clinic", Category::Hospital),
+    ] {
+        let models = [
+            BuildingModel {
+                storeys: 4,
+                ..model("own", own, 48.0, 26.0)
+            },
+            model("office", Category::Office, 30.0, 18.0),
+        ];
+        let set = ModelSet::new(&models);
+        let standing = Standing {
+            group: GroupKind::Single,
+            role: Role::Landmark,
+        };
+        let of = |length: f64, width: f64| {
+            let site = site(1, (0.0, 0.0), length, width, &[("building", tag)]);
+            let suits = suiting(std::slice::from_ref(&site), GroupKind::Single, None).remove(0);
+            provisional(&site, own, standing, &suits, &set, 1).map(|m| m.path.clone())
+        };
+        assert_eq!(of(50.0, 27.0).as_deref(), Some("own"), "{tag}");
+        assert_eq!(of(28.0, 16.0).as_deref(), Some("office"), "{tag}: too large for it");
+    }
+}
+
+#[test]
 fn what_stands_in_or_varies_is_not_higher() {
     let first = BuildingModel {
         storeys: 2,
