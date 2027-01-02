@@ -228,8 +228,8 @@ struct Laid {
     bottom: f64,
 }
 
-/// The model of the fixture is 3.04 m long and 2.46 m wide, and its origin lies 0.23 m over its lowest line.
-const MODEL: (f64, f64, f64) = (3.04, 2.46, 0.23);
+/// The model of the fixture is 3.04 m long and 2.46 m wide, and its origin lies in its middle, 1.23 m over its lowest line.
+const MODEL: (f64, f64, f64) = (3.04, 2.46, 1.23);
 
 /// The pipes under the line of the way `way`.
 fn pipes(built: &Generated, way: i64) -> Vec<Laid> {

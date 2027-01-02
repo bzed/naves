@@ -118,8 +118,8 @@ track or lot, no piece of a river or stream is laid: the water ends under the ba
 
 Once the roads are built, the water comes down under them: where a road, track or lot lies lower than the river, stream or
 lake that reaches it, the water is taken down to 10 cm under it, a river or stream by at most 2 m and a lake by at most
-1 m. Where it goes under a road or track in a culvert it comes down further, by at most 4 m, until a pipe of 1 m with half a
-metre of ground over it has room there. Before the crossing the bed then slopes down at no more than 20 degrees (where the
+1 m. Where a river or stream goes under a road or track in a culvert the limit is 4 m in all instead of 2 m: it comes down until
+a pipe of 1 m with half a metre of ground over it has room there. Before the crossing the bed then slopes down at no more than 20 degrees (where the
 stream falls about that fast itself, a little steeper than the stream), so the water does not fall over a wall. It is not taken under the lake or the
 larger water it flows into, which keep their level. The water below such a place stays that low until the ground falls to it. For a road that lies further under a lake,
 the lake keeps its level and loses its water around the road instead: the ground there is not dug. What still stands on a
@@ -144,10 +144,12 @@ not held down to the water beside it, so that the fill stands high enough for th
 The terrain has no holes, so at a culvert the ground of the road closes the bed. **The water goes on through a row of
 concrete pipes**, under every road, track and railway that crosses a stream or a creek, with or without a bridge in
 OpenStreetMap. The row lies on the bed from one side to the other and shows half a metre at each mouth. It is 1 to 2.5 m wide, as wide
-as half a metre of ground under the road allows. Up to 24 m it is straight, a longer one follows the water, and of one longer than 80 m only 20 m
+as half a metre of ground under the road allows. Up to 24 m it is straight, a longer one follows the water. Where a road lies
+so low that a straight row would end in the ground, the row bends under it. Of one longer than 80 m only 20 m
 behind each mouth are laid, since nobody sees the rest. Where another road beside the water keeps it closed, the row goes on through that too, up to 40 m.
 Between two roads close together the stream is open where at least 6 m of its bed are; where less is, one row leads it under both. A stream that
-joins another one under a road gets a row of its own. Where the bed lies too close under the road there is no pipe (`water_crossing_closed`).
+joins another one under a road gets a row of its own. Where the bed lies too close under the road, or falls so much
+right beside it that a pipe would have to stand nearly upright, there is no pipe and `water_crossing_closed` tells it.
 
 **The main stream of a valley keeps its bridges.** OpenStreetMap often gives a river its name only further down and draws it as
 a stream above that. The longest way of the water to the place where a river begins is the *upper course* of that river, up to its
@@ -216,7 +218,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `water_clearance` | a bridge deck is less than 2 m over the water |
 | `water_above_road` | water beside a road and above it was left out, or still stands there |
 | `bridge_end_hole` | the road at the end of a bridge has neither deck nor ground under it |
-| `water_crossing_closed` | a road or track lies too low over a stream or creek for a pipe under it, with the height that is missing and why |
+| `water_crossing_closed` | a stream or creek ends at a road or track because no pipe fits under it, with the height that is missing or what else is in the way |
 | `river_closed` | a river has no water over more than 2 m, mostly because the ground of roads closes it |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
 | `trackbed_gives_way` | the trackbed of an abandoned railway is interrupted, because a river across it or beside it needs the ground for its bed |

@@ -20,7 +20,7 @@ use naves_core::water::crossings::{CrossingKind, Part, Passage, ReachSpan, Spans
 use naves_core::water::levels::{Levels, water_levels};
 use naves_core::water::network::{FlowNetwork, NodeRef, Reach};
 use naves_core::water::passages::{PIPE_MIN_M, PIPE_ROOM_M};
-use naves_core::water::pipes::{PipeRow, SHOWN_M, pipe_rows};
+use naves_core::water::pipes::{PipeRow, Rows, SHOWN_M, Unlaid, pipe_rows};
 use naves_core::water::stands::{Built, Stand};
 use waterfix::{grid, one_reach};
 
@@ -110,6 +110,11 @@ fn ground<'a>(levels: &'a Levels, roads: &'a [(f64, f64)]) -> impl Fn(Pt) -> f64
 }
 
 fn rows(net: &FlowNetwork, levels: &Levels, roads: &[(f64, f64)], spans: &Spans) -> Vec<PipeRow> {
+    led(net, levels, roads, spans).rows
+}
+
+/// The rows of pipes under `roads`, and what gets none.
+fn led(net: &FlowNetwork, levels: &Levels, roads: &[(f64, f64)], spans: &Spans) -> Rows {
     let passages: Vec<Passage> = roads
         .iter()
         .enumerate()
@@ -135,8 +140,11 @@ fn spans(of: &[f64]) -> Spans {
     )])
 }
 
+/// Two ends of a pipe or a row, each how far east and how high, and the outer diameter.
+type Ends = ((f64, f64), (f64, f64), f64);
+
 /// The two ends of the lowest line of a pipe that lies along x, from west to east, and its outer diameter.
-fn ends(pipe: &PlacedPipe) -> ((f64, f64), (f64, f64), f64) {
+fn ends(pipe: &PlacedPipe) -> Ends {
     let scale = pipe.object.scale;
     let east = pipe.object.yaw.sin().signum();
     let (half, lean) = (LENGTH_M * scale / 2.0, pipe.pitch * east);
@@ -154,14 +162,40 @@ fn ends(pipe: &PlacedPipe) -> ((f64, f64), (f64, f64), f64) {
     )
 }
 
-/// The west and the east end of the row, and whether its pipes meet end to end.
-fn row_ends(row: &PipeRow) -> ((f64, f64), (f64, f64), f64) {
-    let mut all: Vec<_> = row.pipes.iter().map(ends).collect();
-    all.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
-    for pair in all.windows(2) {
-        let (gap, step) = (pair[1].0.0 - pair[0].1.0, pair[1].0.1 - pair[0].1.1);
+/// The west and the east end of the row, whose pipes have to meet end to end.
+fn row_ends(row: &PipeRow) -> Ends {
+    for (gap, step) in joints(row) {
         assert!(gap.abs() < 0.02 && step.abs() < 0.02, "{gap:.3} {step:.3}");
     }
+    outer_ends(row)
+}
+
+/// [`row_ends`] of a row with a corner, where a pipe may reach into the next one.
+fn bent_row_ends(row: &PipeRow) -> Ends {
+    let long = LENGTH_M * row.pipes[0].object.scale;
+    for (gap, step) in joints(row) {
+        assert!(gap < 0.02 && gap > -long, "{gap:.3}");
+        assert!(step.abs() < 0.02 - gap.min(0.0), "{gap:.3} {step:.3}");
+    }
+    outer_ends(row)
+}
+
+/// The pipes of the row from west to east.
+fn from_west(row: &PipeRow) -> Vec<Ends> {
+    let mut all: Vec<_> = row.pipes.iter().map(ends).collect();
+    all.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
+    all
+}
+
+/// How far each pipe begins behind the end of the one before, and how much higher.
+fn joints(row: &PipeRow) -> Vec<(f64, f64)> {
+    let all = from_west(row);
+    let apart = |pair: &[Ends]| (pair[1].0.0 - pair[0].1.0, pair[1].0.1 - pair[0].1.1);
+    all.windows(2).map(apart).collect()
+}
+
+fn outer_ends(row: &PipeRow) -> Ends {
+    let all = from_west(row);
     (all[0].0, all[all.len() - 1].1, all[0].2)
 }
 
@@ -224,7 +258,178 @@ fn a_pipe_under_a_road_on_a_slope_leans_with_the_bed_and_keeps_its_cover() {
 fn a_road_with_no_room_gets_no_pipe() {
     let (net, levels) = stream(0.0);
     let z = bed(&levels, 180.0) + 1.1;
-    assert_eq!(rows(&net, &levels, &[(200.0, z)], &spans(&[200.0])), []);
+    let led = led(&net, &levels, &[(200.0, z)], &spans(&[200.0]));
+    assert_eq!(led.rows, []);
+    // and it is told, with the height that is missing
+    let [left] = &led.left[..] else {
+        panic!("{:?}", led.left)
+    };
+    assert_eq!(
+        (left.crossing.line.as_str(), left.reach.as_str()),
+        ("r0", "w")
+    );
+    let Unlaid::Room(missing) = left.why else {
+        panic!("{left:?}")
+    };
+    assert!((missing - 0.4).abs() < 0.02, "{missing:.2}");
+}
+
+/// The bed of `w` at `heights` (metres along it, and metres up).
+fn bed_at(heights: &[(f64, f64)]) -> Levels {
+    let tops = heights
+        .iter()
+        .map(|&(at, bed)| (at, bed + DEEP_M))
+        .collect();
+    Levels {
+        reach_bank_top: BTreeMap::from([("w".to_string(), tops)]),
+        ..Levels::default()
+    }
+}
+
+#[test]
+fn a_row_sags_under_a_low_road_so_that_its_upper_mouth_shows() {
+    // the bed falls 4 m right before a road that lies 2.3 m over the lower bed: a straight pipe from bed to bed would meet
+    // the road, and one that is low enough begins 3 m under the upper bed
+    let (net, _) = stream(0.0);
+    let levels = bed_at(&[(0.0, 100.0), (173.0, 100.0), (176.0, 96.0), (360.0, 96.0)]);
+    let roads = [(200.0, 98.3)];
+    let over = ground(&levels, &roads);
+    let spans = BTreeMap::from([("w".to_string(), vec![ReachSpan::left_out(170.0, 190.0)])]);
+    let led = led(&net, &levels, &roads, &spans);
+    assert_eq!(led.left, []);
+    let (west, east, diameter) = bent_row_ends(&led.rows[0]);
+    for (x, bottom) in [west, east] {
+        let ground = over((x, 200.0));
+        assert!(
+            ground < bottom + diameter / 2.0 + 0.05,
+            "{x}: {ground:.2} {bottom:.2}"
+        );
+    }
+    for pipe in &led.rows[0].pipes {
+        let (a, b, diameter) = ends(pipe);
+        for (x, bottom) in [a, b] {
+            let top = bottom + diameter;
+            assert!(
+                (x - 200.0).abs() > 3.5 || top <= 98.3 - COVER_M + 0.02,
+                "{x}: {top:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_row_with_just_the_room_of_a_pipe_sags_under_the_road() {
+    // the road lies 2 cm higher over the bed than a pipe needs, and the bed falls 0.3 m before it: a straight pipe would have
+    // to begin in the ground, which falls gently there
+    let (net, _) = stream(0.0);
+    let levels = bed_at(&[(0.0, 100.0), (171.0, 100.0), (174.0, 99.7), (360.0, 99.7)]);
+    let (z, spans) = (101.22, spans(&[200.0]));
+    let over = |p: Pt| {
+        let bed = levels.bank_top("w", p.0 - 20.0).unwrap() - DEEP_M;
+        bed.max(z - ((p.0 - 200.0).abs() - 4.0).max(0.0) * 0.1)
+    };
+    let led = pipe_rows(
+        &net,
+        &levels,
+        &[crossing("r", 200.0).0],
+        &spans,
+        &pipe(),
+        &Built::of(&road(200.0, z)),
+        &over,
+        &|_| false,
+    );
+    assert_eq!(led.left, []);
+    let (west, east, diameter) = bent_row_ends(&led.rows[0]);
+    for (x, bottom) in [west, east] {
+        assert!(over((x, 200.0)) < bottom + diameter / 2.0 + 0.05, "{x}");
+    }
+}
+
+#[test]
+fn a_row_on_an_even_slope_sags_under_a_road_that_lies_low_over_it() {
+    // the bed falls evenly to either side of the road, which lies a hand over the middle of it
+    let (net, _) = stream(0.0);
+    let levels = bed_at(&[(0.0, 100.0), (170.0, 100.0), (190.0, 96.0), (360.0, 96.0)]);
+    let spans = BTreeMap::from([("w".to_string(), vec![ReachSpan::left_out(170.0, 190.0)])]);
+    let led = led(&net, &levels, &[(200.0, 98.3)], &spans);
+    assert_eq!(led.left, []);
+    let row = &led.rows[0];
+    let (west, _, diameter) = bent_row_ends(row);
+    assert!(100.0 < west.1 + diameter / 2.0 + 0.05, "{west:?}");
+    for pipe in &row.pipes {
+        // no pipe stands steeper than the two falls make it, and none comes through the road
+        assert!(pipe.pitch.abs() < 0.6, "{pipe:?}");
+        let (a, b, diameter) = ends(pipe);
+        for (x, bottom) in [a, b] {
+            let top = bottom + diameter;
+            assert!(
+                (x - 200.0).abs() > 3.0 || top <= 98.3 - COVER_M + 0.15,
+                "{x}: {top:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pipe_that_would_end_in_the_ground_is_not_laid_but_told() {
+    // the bed falls 4 m right at the edge of the road: a pipe would have to stand nearly upright there
+    let (net, _) = stream(0.0);
+    let levels = bed_at(&[(0.0, 100.0), (175.0, 100.0), (177.0, 96.0), (360.0, 96.0)]);
+    let spans = BTreeMap::from([("w".to_string(), vec![ReachSpan::left_out(175.0, 190.0)])]);
+    let led = led(&net, &levels, &[(200.0, 98.3)], &spans);
+    assert_eq!(led.rows, []);
+    let why: Vec<Unlaid> = led.left.iter().map(|left| left.why).collect();
+    assert_eq!(why, [Unlaid::Buried]);
+}
+
+#[test]
+fn a_short_row_follows_a_bend_where_a_low_road_lies_in_the_straight_way() {
+    // the stream makes a bend of 6 m under the road, and a low place of another road lies inside the bend
+    let net = one_reach(
+        "w",
+        WaterClass::Stream,
+        1.0,
+        vec![
+            (20.0, 200.0),
+            (192.0, 200.0),
+            (200.0, 206.0),
+            (208.0, 200.0),
+            (380.0, 200.0),
+        ],
+    );
+    let length = net.reaches[0].length_m();
+    let levels = bed_at(&[(0.0, 96.0), (length, 96.0)]);
+    let (mut passage, _) = crossing("r", 200.0);
+    passage.crossing.at = (200.0, 206.0);
+    passage.crossing.along_m = 182.0;
+    let spans = BTreeMap::from([("w".to_string(), vec![ReachSpan::left_out(174.0, 190.0)])]);
+    let z = 96.0 + PIPE_ROOM_M + 0.3;
+    let low = Stand {
+        at: (200.0, 200.0),
+        height_m: 97.0,
+        half_m: 3.0,
+        heading: None,
+    };
+    let mut stands = road(200.0, z);
+    stands.push(low);
+    let led = pipe_rows(
+        &net,
+        &levels,
+        &[passage],
+        &spans,
+        &pipe(),
+        &Built::of(&stands),
+        &|p| (z - ((p.0 - 200.0).abs() - 4.0).max(0.0) * 0.667).max(96.0),
+        &|_| false,
+    );
+    assert_eq!(led.left, []);
+    assert_eq!(led.rows.len(), 1);
+    for pipe in &led.rows[0].pipes {
+        let (x, y) = (pipe.object.x, pipe.object.y);
+        let line = 200.0 + (6.0 - (x - 200.0).abs() * 0.75).max(0.0);
+        assert!((y - line).abs() < 1.3, "{x:.1}, {y:.1}: off the stream");
+        assert!(pipe.object.scale * DIAMETER_M > PIPE_MIN_M - 1e-6);
+    }
 }
 
 #[test]
@@ -242,11 +447,14 @@ fn two_roads_with_open_water_between_them_get_a_row_each_and_two_over_one_span_s
     assert_eq!(one.len(), 1);
     let (west, east, _) = row_ends(&one[0]);
     assert!(west.0 < 196.0 && east.0 > 213.0, "{west:?} {east:?}");
+    // and it is the row of both
+    assert_eq!(two.iter().map(|row| row.serves.len()).sum::<usize>(), 2);
+    assert_eq!(one[0].serves, ["r0", "r1"]);
 }
 
-#[test]
-fn a_row_goes_on_over_a_node_and_an_arm_that_joins_under_the_road_gets_its_own() {
-    // the stream `w` begins 2 m before the road, where `up` from the west and `arm` from the north meet
+/// The rows under a road at x = 200 over a place where `up` from the west and `arm` from the north meet and go on as `w`,
+/// 2 m before the road; its crossing is on the reach `on`, `along` metres along it.
+fn over_a_node(on: &str, along: f64) -> Rows {
     let (mut net, _) = stream(0.0);
     let part = |id: &str, points: Vec<Pt>, nodes: [i64; 2], into: Option<&str>| Reach {
         id: id.to_string(),
@@ -270,7 +478,8 @@ fn a_row_goes_on_over_a_node_and_an_arm_that_joins_under_the_road_gets_its_own()
     let low = levels.bank_top("w", 0.0).unwrap() - DEEP_M;
     let z = low + PIPE_ROOM_M;
     let (mut passage, _) = crossing("r", 200.0);
-    passage.crossing.along_m = 2.0;
+    passage.crossing.reach = on.to_string();
+    passage.crossing.along_m = along;
     passage.parts[0] = Part {
         reach: "w".to_string(),
         from_m: 0.0,
@@ -281,7 +490,7 @@ fn a_row_goes_on_over_a_node_and_an_arm_that_joins_under_the_road_gets_its_own()
         ("up".to_string(), vec![ReachSpan::left_out(175.0, 178.0)]),
         ("arm".to_string(), vec![ReachSpan::left_out(80.0, 120.0)]),
     ]);
-    let rows = pipe_rows(
+    pipe_rows(
         &net,
         &levels,
         &[passage],
@@ -290,7 +499,12 @@ fn a_row_goes_on_over_a_node_and_an_arm_that_joins_under_the_road_gets_its_own()
         &Built::of(&road(200.0, z)),
         &|p| (z - ((p.0 - 200.0).abs() - 4.0).max(0.0) * 0.667).max(low),
         &|_| false,
-    );
+    )
+}
+
+#[test]
+fn a_row_goes_on_over_a_node_and_an_arm_that_joins_under_the_road_gets_its_own() {
+    let rows = over_a_node("w", 2.0).rows;
     assert_eq!(rows.len(), 2, "{rows:?}");
     let (west, east, _) = row_ends(&rows[0]);
     assert!(west.0 < 195.0 && east.0 > 205.0, "{west:?} {east:?}");
@@ -299,6 +513,14 @@ fn a_row_goes_on_over_a_node_and_an_arm_that_joins_under_the_road_gets_its_own()
         .flat_map(|row| row.taken.iter().map(|part| part.reach.as_str()))
         .collect();
     assert_eq!(taken, BTreeSet::from(["arm", "up", "w"]));
+}
+
+#[test]
+fn the_arms_get_their_rows_whichever_reach_the_road_crosses() {
+    let all = over_a_node("w", 2.0);
+    for (on, along) in [("up", 177.0), ("arm", 119.0)] {
+        assert_eq!(over_a_node(on, along), all, "over {on}");
+    }
 }
 
 #[test]
@@ -348,7 +570,8 @@ fn a_row_ends_before_a_lower_road_beside_the_crossing_that_leaves_no_room() {
         &Built::of(&stands),
         &ground(&levels, &roads),
         &|_| false,
-    );
+    )
+    .rows;
     assert_eq!(rows.len(), 1);
     let (west, east, _) = row_ends(&rows[0]);
     assert!(west.0 < 191.0, "{west:?}");
@@ -362,7 +585,7 @@ fn water_that_is_open_under_the_road_and_a_model_without_a_size_get_nothing() {
     let (passage, span) = crossing("r", 200.0);
     let spans = BTreeMap::from([("w".to_string(), vec![span])]);
     let of = |pipe: &Pipe, seen: bool| {
-        pipe_rows(
+        let led = pipe_rows(
             &net,
             &levels,
             std::slice::from_ref(&passage),
@@ -371,8 +594,10 @@ fn water_that_is_open_under_the_road_and_a_model_without_a_size_get_nothing() {
             &Built::of(&road(200.0, z)),
             &|_| z,
             &|_| seen,
-        )
-        .len()
+        );
+        // what goes on in the open is no crossing without a pipe
+        assert_eq!(led.left, []);
+        led.rows.len()
     };
     assert_eq!(of(&pipe(), false), 1);
     assert_eq!(of(&pipe(), true), 0);

@@ -42,6 +42,8 @@ use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, Wander, belt_may_hold_at, effective_height_m, tree_may_grow_at,
 };
 use crate::vegetation::tags::{Kind, TreeTags};
+use crate::water::crossings::CrossingKind;
+use crate::water::pipes::{Left, PipeRow, Unlaid};
 
 /// A bridge's deck that ends this far (metres) above or below the road or junction it joins is a finding.
 pub const END_STEP_TOL_M: f64 = 0.5;
@@ -1952,28 +1954,69 @@ fn levelled_violations(net: &PlacedNetwork) -> Vec<Violation> {
 
 /// The `bridge_culverted` violations of `net` as they read once the pipes of the build are placed: `pipes` are those of
 /// [`crate::culvert::pipe_objects`], which leaves out a pipe the finished road would bury. They replace the ones
-/// [`check_roads`] made from the plan.
+/// [`check_roads`] made from the plan. The water of some goes through the `rows` of [`crate::water::pipes`] instead.
 #[must_use]
-pub fn culvert_violations(net: &PlacedNetwork, pipes: &[PlacedPipe]) -> Vec<Violation> {
-    let mut laid: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
-    for pipe in pipes {
-        if let Some(id) = &pipe.object.id {
-            let (n, scale) = laid.entry(id.feature.as_str()).or_insert((0, 1.0));
-            *n = n.saturating_add(1);
-            *scale = scale.min(pipe.object.scale);
-        }
-    }
-    culvert_report(net, Some(&laid))
+pub fn culvert_violations(
+    net: &PlacedNetwork,
+    pipes: &[PlacedPipe],
+    rows: &[PipeRow],
+) -> Vec<Violation> {
+    culvert_report(
+        net,
+        Some(&|names| {
+            let own = pipes.iter().filter(|pipe| {
+                let id = pipe.object.id.as_ref();
+                id.is_some_and(|id| names.contains(id.feature.as_str()))
+            });
+            let led = rows
+                .iter()
+                .filter(|row| row.serves.iter().any(|line| names.contains(line.as_str())))
+                .flat_map(|row| &row.pipes);
+            own.chain(led).fold((0, 1.0), |(count, scale), pipe| {
+                (count + 1, pipe.object.scale.min(scale))
+            })
+        }),
+    )
 }
+
+/// The `water_crossing_closed` findings of the crossings among `left`, whose water goes on neither in the open nor through a
+/// pipe. What is among the findings `told` already is not told again, and a bridge is told as `river_closed`.
+#[must_use]
+pub fn unlaid_violations(left: &[Left], told: &[Violation]) -> Vec<Violation> {
+    left.iter()
+        .filter(|l| l.crossing.kind == CrossingKind::Culvert)
+        .filter(|l| {
+            let mut same = told.iter().filter(|v| v.rule == Rule::WaterCrossingClosed);
+            !same.any(|v| v.at == l.crossing.at)
+        })
+        .map(|l| {
+            let what = if l.crossing.rail { "railway" } else { "road" };
+            let why = match l.why {
+                Unlaid::Room(missing_m) => format!(
+                    "no pipe fits under it from bed to bed, {missing_m:.1} m of height are missing"
+                ),
+                Unlaid::Buried => {
+                    "a pipe low enough to fit under it would end in the ground on its upper side"
+                        .to_owned()
+                }
+                Unlaid::NoBed => "the water has no bed there that a pipe could lie on".to_owned(),
+            };
+            Violation {
+                rule: Rule::WaterCrossingClosed,
+                message: format!("The {what} {} closes {}: {why}", l.crossing.line, l.reach),
+                at: l.crossing.at,
+            }
+        })
+        .collect()
+}
+
+/// How many pipes were laid for the bridge with the stretches of these names, and the smallest scale of them.
+type LaidPipes<'a> = &'a dyn Fn(&BTreeSet<&str>) -> (usize, f64);
 
 /// One violation for each bridge built as a fill with culvert pipes (`bridge_culverted`), at its first crossing: the
 /// bridge, the water it crossed (by kind), how high its line stood above it (the highest of its crossings) and how
-/// many pipes were laid (`laid`, by the bridge's stretch, with the smallest scale; `None`: as planned); a fill whose pipes would all lie
-/// buried says so, at the bridge's middle, or at the crossing where only the build saw it.
-fn culvert_report(
-    net: &PlacedNetwork,
-    laid: Option<&BTreeMap<&str, (usize, f64)>>,
-) -> Vec<Violation> {
+/// many pipes were laid (`laid`; `None`: as planned); a fill whose pipes would all lie buried says so, at the bridge's middle, or at the crossing where only the build saw it.
+fn culvert_report(net: &PlacedNetwork, laid: Option<LaidPipes<'_>>) -> Vec<Violation> {
     net.bridge_fits
         .iter()
         .filter_map(|f| {
@@ -2005,12 +2048,7 @@ fn culvert_report(
                         .chain([&f.stretch])
                         .map(String::as_str)
                         .collect();
-                    names
-                        .iter()
-                        .filter_map(|name| laid.get(name))
-                        .fold((0_usize, 1.0_f64), |all, of| {
-                            (all.0.saturating_add(of.0), all.1.min(of.1))
-                        })
+                    laid(&names)
                 },
             );
             let water: Vec<&str> = crossings.iter().map(|c| c.kind.name()).collect();

@@ -120,7 +120,7 @@ use naves_core::surround::{
 use naves_core::validate::{
     Rule, Violation, check_roads, culvert_violations, edit_violations, lot_violations,
     object_violations, rail_in_water_violations, rail_join_violations, rail_switch_violations,
-    rail_tunnel_violations, sort_violations, water_test,
+    rail_tunnel_violations, sort_violations, unlaid_violations, water_test,
 };
 use naves_core::vegetation::belt::split_belt;
 use naves_core::vegetation::floor::{FloorInput, conifer_shares};
@@ -3372,12 +3372,12 @@ fn water_pipes(
     roads: &Roads,
     sheets: &[naves_core::water::wet::WaterSheet],
     ground: &Heightmap,
-) -> Vec<naves_core::water::pipes::PipeRow> {
+) -> naves_core::water::pipes::Rows {
     let (Some(plan), Some(catalog)) = (roads.water.as_ref(), roads.catalog.as_ref()) else {
-        return Vec::new();
+        return naves_core::water::pipes::Rows::default();
     };
     let Some(pipe) = catalog.pipe() else {
-        return Vec::new();
+        return naves_core::water::pipes::Rows::default();
     };
     let water = naves_core::water::wet::Sheets::of(sheets);
     let piped = piped_water(roads, plan, catalog, &closed_waters(plan, &water, ground));
@@ -12563,21 +12563,22 @@ pub(crate) fn generate_in_pool(
     let mut pipes = pipe_objects(&own, &road_at);
     // the water goes under the roads and the tracks in rows of pipes, from bed to bed
     let sheets = water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets);
-    let (mut rows, mut taken) = (Vec::new(), Vec::new());
-    for row in water_pipes(&roads, sheets, &heightmap) {
-        rows.push(row.pipes.len());
-        pipes.extend(row.pipes);
-        taken.extend(row.taken);
-    }
-    if !rows.is_empty() {
+    let led = water_pipes(&roads, sheets, &heightmap);
+    if !led.rows.is_empty() {
         progress(&format!(
             "Culverts: {} rows of {} pipes lead the water under roads and tracks",
-            rows.len(),
-            rows.iter().sum::<usize>()
+            led.rows.len(),
+            led.rows.iter().map(|row| row.pipes.len()).sum::<usize>()
         ));
     }
     // what the build tells about its culverts follows the pipes that are laid
-    let culverts_told = culvert_violations(&roads.net, &pipes);
+    let culverts_told = culvert_violations(&roads.net, &pipes, &led.rows);
+    let unlaid_water = led.left;
+    let mut taken = Vec::new();
+    for row in led.rows {
+        pipes.extend(row.pipes);
+        taken.extend(row.taken);
+    }
     // and the streams run into the fill of a road through a pipe of their own, and the rivers where the ground closes them
     let (mouths, closed) = water_mouths(&roads, sheets, &taken, &pipes, &heightmap);
     if !mouths.is_empty() {
@@ -13354,6 +13355,7 @@ pub(crate) fn generate_in_pool(
             tie_findings.extend(wet_findings(&roads, &rail_track, &sheets, &heightmap));
             tie_findings.append(&mut left_out_water);
             tie_findings.append(&mut closed_water);
+            tie_findings.extend(unlaid_violations(&unlaid_water, &violations));
             tie_findings.extend(hanging_lake_findings(
                 &roads,
                 &surfaces.sheets,

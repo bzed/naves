@@ -13,11 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **Streams come down far enough for a pipe under the roads and railways they cross**: up to 4 m instead of 2 m, with a
-  sloped bed before the crossing instead of a fall at the road. Where that is not enough, because the stream ends in a
-  lake or a river right behind the road, the road rises within its grade. What is still too low is told by the new
-  finding `water_crossing_closed`, with the height that is missing and why. The beds of streams change near every
-  crossing with the next build.
+- **Streams come down far enough for a pipe under the roads and railways they cross**: up to 4 m instead of 2 m, with
+  a sloped bed before the crossing instead of a fall at the road. Where that is not enough, because the stream ends in
+  a lake or a river right behind the road, the road rises within its grade. Every crossing that still gets no pipe is
+  told by the new finding `water_crossing_closed`, with the height that is missing and why, or with what else is in
+  the way. The beds of streams change near every crossing with the next build.
 - **Streams go on under roads and railways through rows of concrete pipes**, from the bed on one side to the bed on the
   other and with both mouths open, also where OpenStreetMap has no bridge. Before, most streams ended at a road and began
   again behind it. Two roads close together have open water between them where at least 6 m of the bed are open there. The pipes are

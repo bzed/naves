@@ -78,7 +78,13 @@ built, no more from the terrain under the bridge line:
 - bottom on the bed, top at least `COVER_M` under the road, diameter from `PIPE_MIN_M` to the model's own, as large as fits;
 - along the water's line through the crossing, from bed to bed: the row of pipes covers the whole left-out span and
   shows 0.5 m at each mouth. A row of at most 24 m is one chord, a longer one goes in straight legs that stay within 1 m of
-  the line. Of a row longer than 80 m only 20 m behind each mouth are laid;
+  the line. Where a road leaves no room for the smallest pipe, the upper end of the row goes down for it as long as its mouth shows.
+  Where it would not, the row sags like a string between its mouths: it gets a corner under the road and is straight between
+  those. What still gets no row is a `water_crossing_closed` with what is in the way. Of a row longer than 80 m only 20 m
+  behind each mouth are laid.
+  Ruling: a short row is not always one chord - a road that lies low over a steep bed leaves no room for a straight pipe with two
+  open mouths, and a pipe that ends in the ground leads nothing - if wrong, a few short rows have a bend where a straight one was
+  wanted;
 - a mouth is where the finished ground has come down to the middle of the smallest pipe. Where a road beside the water keeps
   the ground closed, the row goes on for up to 40 m outside the span, also over a node into the next reach, and ends
   before a road that leaves it no room. Each arm that joins under a road has a row of its own;

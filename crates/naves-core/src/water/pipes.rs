@@ -11,8 +11,10 @@
 //! **Where a row ends**: outside the span the crossing takes of the water, [`SHOWN_M`] beyond the place where the ground comes
 //! down to the middle of the pipe. Where the ground does not come down before the next span it ends at the span's edge.
 //!
-//! **Its line** is straight from mouth to mouth where that is short, else it follows the water in straight legs. A row in a
-//! very long culvert is laid near its mouths only: nobody sees the rest.
+//! **Its line** is straight from mouth to mouth where that is short, else it follows the water in straight legs. Where such a
+//! row does not fit under what is built, or its upper end would have to go so low for it that it lies in the ground, the legs
+//! follow the water more closely, and then its bed too. A row in a very long culvert is laid near its mouths only: nobody
+//! sees the rest. What gets no row then is told ([`Rows::left`]).
 //!
 //! Spans that touch at a node are one way of the water; each arm that joins there has its own row up to the node. Where the
 //! ground stays over the water from one span to the next, or to a node near the span, the row goes on through it.
@@ -25,7 +27,9 @@ use crate::corridor::Pt;
 use crate::culvert::{PIPE_PRESET, PlacedPipe, yaw_for};
 use crate::objects::{ObjectId, PlacedObject};
 use crate::rail::point_along;
-use crate::water::crossings::{CROSSING_REACH_MAX_M, Part, Passage, SpanKind, Spans};
+use crate::water::crossings::{
+    CROSSING_REACH_MAX_M, CrossingKind, Part, Passage, SpanKind, Spans, WaterCrossing,
+};
 use crate::water::levels::{Levels, arriving_at};
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
 use crate::water::passages::{PIPE_MIN_M, ROOM_TOL_M};
@@ -50,6 +54,9 @@ const STRAIGHT_M: f64 = 24.0;
 /// How far a leg of a longer row may lie beside the water's line, in metres.
 const ASIDE_M: f64 = 1.0;
 
+/// How much room under a road a leg may lack before the row gets a corner there, in metres.
+const SAG_TOL_M: f64 = 0.02;
+
 /// A row longer than this is laid near its mouths only, in metres, and how far in from each.
 const LONG_M: f64 = 80.0;
 const NEAR_MOUTH_M: f64 = 20.0;
@@ -61,6 +68,39 @@ pub struct PipeRow {
     pub pipes: Vec<PlacedPipe>,
     /// The parts of the reaches the row goes through.
     pub taken: Vec<Part>,
+    /// The roads and tracks it leads the water under, by the line of their crossings. The pipes are named after the first.
+    pub serves: Vec<String>,
+}
+
+/// Why the water gets no pipes at a crossing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Unlaid {
+    /// The smallest pipe does not fit under what is built: how much height is missing, in metres.
+    Room(f64),
+    /// A pipe that fits under the road would end in the ground.
+    Buried,
+    /// The water has no bed there that a pipe could lie on.
+    NoBed,
+}
+
+/// A crossing whose water gets no pipes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    /// The crossing.
+    pub crossing: WaterCrossing,
+    /// The reach that ends in the ground there: that of the crossing, or an arm that joins it under the road.
+    pub reach: String,
+    /// What is in the way.
+    pub why: Unlaid,
+}
+
+/// What [`pipe_rows`] makes of the crossings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Rows {
+    /// The rows of pipes.
+    pub rows: Vec<PipeRow>,
+    /// The crossings whose water goes on neither in the open nor through a pipe.
+    pub left: Vec<Left>,
 }
 
 /// A span by the place of its reach in the network and its place in the list of the reach.
@@ -317,37 +357,40 @@ struct Through {
     joins: bool,
 }
 
-/// The ways through the span `at`: the one of its largest water, and one for each arm that joins it.
+/// The ways through the span `at`: the one of the largest water that comes down there, and one for each arm that joins it,
+/// whichever of them `at` is a part of.
 fn ways_through(ways: &Ways<'_>, at: SpanAt, done: &mut BTreeSet<SpanAt>) -> Vec<Through> {
-    let mut main = vec![at];
-    done.insert(at);
+    // down to the end, and from there up the largest water
     let mut last = at;
-    while let Some(next) = ways.next(last).filter(|next| done.insert(*next)) {
-        main.push(next);
+    let mut met = BTreeSet::from([at]);
+    while let Some(next) = ways
+        .next(last)
+        .filter(|next| !done.contains(next) && met.insert(*next))
+    {
         last = next;
     }
-    let joins = ways.next(last).is_some();
-    // up the largest water; the other arms wait for a way of their own
-    let mut arms: Vec<SpanAt> = Vec::new();
-    let mut first = at;
-    while let Some(up) = {
-        let mut before = ways
-            .before(first)
-            .into_iter()
-            .filter(|up| !done.contains(up));
-        let up = before.next();
-        arms.extend(before);
-        up
-    } {
+    let mut main = vec![last];
+    done.insert(last);
+    let mut first = last;
+    while let Some(up) = ways.before(first).into_iter().find(|up| !done.contains(up)) {
         done.insert(up);
         main.insert(0, up);
         first = up;
     }
-    let mut out = vec![Through { spans: main, joins }];
+    // each other arm waits for a way of its own
+    let arms: Vec<SpanAt> = main.iter().flat_map(|&span| ways.before(span)).collect();
+    let mut out = vec![Through {
+        spans: main,
+        joins: ways.next(last).is_some(),
+    }];
     for arm in arms {
         if !done.contains(&arm) {
             out.extend(ways_through(ways, arm, done));
         }
+    }
+    // a fork can lead away from the span the way was looked for from
+    if !done.contains(&at) {
+        out.extend(ways_through(ways, at, done));
     }
     out
 }
@@ -376,14 +419,15 @@ fn shares(length: f64) -> impl Iterator<Item = f64> {
 }
 
 /// The mouth of a row outside the span `at`: where the ground has come down to the middle of the smallest pipe, and
-/// [`SHOWN_M`] more, or the edge of the span. A road beside the crossing that leaves no room for the pipe ends it before.
+/// [`SHOWN_M`] more, or the edge of the span; and whether it opens there. A road beside the crossing that leaves no room for
+/// the pipe ends it before.
 fn mouth(
     ways: &Ways<'_>,
     at: SpanAt,
     down: bool,
     built: &Built,
     ground: &dyn Fn(Pt) -> f64,
-) -> Option<Along> {
+) -> Option<(Along, bool)> {
     let (from, to) = ways.span(at)?;
     let (edge, way) = if down { (to, 1.0) } else { (from, -1.0) };
     let room = ways.room(at, down);
@@ -391,43 +435,44 @@ fn mouth(
     while out <= room {
         let place = (at.0, edge + way * out);
         if ways.opens(place, ground)? {
-            return Some((at.0, edge + way * (out + SHOWN_M).min(room)));
+            return Some(((at.0, edge + way * (out + SHOWN_M).min(room)), true));
         }
         let over = built.over(ways.point(place)?);
         if over.is_some_and(|road| {
             road - COVER_M - PIPE_MIN_M < ways.bed(place).unwrap_or(road) - ROOM_TOL_M
         }) {
-            return Some((at.0, edge + way * (out - 2.0 * STEP_M).max(0.0)));
+            return Some(((at.0, edge + way * (out - 2.0 * STEP_M).max(0.0)), false));
         }
         out += STEP_M;
     }
-    Some((at.0, edge))
+    Some(((at.0, edge), false))
 }
 
-/// The places along a way from its upper mouth to its lower one, a step apart, each with the bed there. At a mouth it is the
-/// ground where that was dug lower. The lowest bed so far counts, so that no place lies higher than one before it.
+/// The line of a row.
+struct Line {
+    /// The places along it from the upper mouth to the lower one, a step apart, each with the bed there. At a mouth it is the
+    /// ground where that was dug lower. The lowest bed so far counts, so that no place lies higher than one before it.
+    places: Vec<Corner>,
+    /// How low the row may begin for its upper mouth to show, in metres, where it has one.
+    shows_from: Option<f64>,
+}
+
+/// The line of the row through a way, where its water has a bed.
 fn line_of(
     ways: &Ways<'_>,
     through: &Through,
     built: &Built,
     ground: &dyn Fn(Pt) -> f64,
-) -> Vec<Corner> {
-    let (Some(&first), Some(&last)) = (through.spans.first(), through.spans.last()) else {
-        return Vec::new();
-    };
-    let upper = mouth(ways, first, false, built, ground);
+) -> Option<Line> {
+    let (&first, &last) = (through.spans.first()?, through.spans.last()?);
+    let (upper, opens) = mouth(ways, first, false, built, ground)?;
     let lower = if through.joins {
-        ways.span(last).map(|(_, to)| (last.0, to))
+        (last.0, ways.span(last)?.1)
     } else {
-        mouth(ways, last, true, built, ground)
-    };
-    let (Some(upper), Some(lower)) = (upper, lower) else {
-        return Vec::new();
+        mouth(ways, last, true, built, ground)?.0
     };
     let dug = |place: Along| Some(ways.bed(place)?.min(ground(ways.point(place)?)));
-    let (Some(lowest), Some(highest)) = (ways.bed(lower), dug(upper)) else {
-        return Vec::new();
-    };
+    let (lowest, highest) = (ways.bed(lower)?, dug(upper)?);
     let lowest = if through.joins {
         lowest
     } else {
@@ -456,18 +501,20 @@ fn line_of(
             }
         }
     }
-    if let Some(end) = out.last_mut() {
-        end.1 = lowest;
-    }
-    out
+    out.last_mut()?.1 = lowest;
+    let over = ground(ways.point(upper)?);
+    Some(Line {
+        places: out,
+        shows_from: opens.then_some(over - PIPE_MIN_M / 2.0 - ROOM_TOL_M),
+    })
 }
 
-/// The corners of the legs that stay within [`ASIDE_M`] of the places of `line` (Douglas and Peucker's way).
+/// The corners of the legs that stay within [`ASIDE_M`] beside the places of `line` (Douglas and Peucker's way).
 fn corners(line: &[Corner]) -> Vec<Corner> {
     let mut kept: BTreeSet<usize> = BTreeSet::from([0, line.len().saturating_sub(1)]);
     let mut open = vec![(0, line.len().saturating_sub(1))];
     while let Some((from, to)) = open.pop() {
-        let (Some(a), Some(b)) = (line.get(from), line.get(to)) else {
+        let (Some(&a), Some(&b)) = (line.get(from), line.get(to)) else {
             continue;
         };
         let worst = line
@@ -476,11 +523,11 @@ fn corners(line: &[Corner]) -> Vec<Corner> {
             .take(to)
             .skip(from + 1)
             .map(|(index, place)| {
-                let (foot, _) = crate::railgraph::nearest_on_segment(a.0, b.0, place.0);
+                let foot = crate::railgraph::nearest_on_segment(a.0, b.0, place.0).0;
                 (apart(foot, place.0), index)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, index)) = worst.filter(|(aside, _)| *aside > ASIDE_M) {
+        if let Some((_, index)) = worst.filter(|(beside, _)| *beside > ASIDE_M) {
             kept.insert(index);
             open.extend([(from, index), (index, to)]);
         }
@@ -490,11 +537,8 @@ fn corners(line: &[Corner]) -> Vec<Corner> {
         .collect()
 }
 
-/// The runs of straight legs the row along `line` is laid in.
-fn legs(line: &[Corner]) -> Vec<Vec<Corner>> {
-    let (Some(&first), Some(&last)) = (line.first(), line.last()) else {
-        return Vec::new();
-    };
+/// The ways the row along `line` may be laid, each as runs of straight legs: straight, where it is short, and along the water.
+fn layouts(line: &[Corner]) -> Vec<Vec<Vec<Corner>>> {
     let length: f64 = line
         .windows(2)
         .map(|pair| match pair {
@@ -502,14 +546,20 @@ fn legs(line: &[Corner]) -> Vec<Vec<Corner>> {
             _ => 0.0,
         })
         .sum();
-    if length <= STRAIGHT_M {
-        return vec![vec![first, last]];
-    }
+    let straight = match (line.first(), line.last()) {
+        (Some(&first), Some(&last)) if length <= STRAIGHT_M => Some(vec![vec![first, last]]),
+        _ => None,
+    };
+    straight.into_iter().chain([legs(line, length)]).collect()
+}
+
+/// The runs of straight legs along `line`, which is `length` metres long.
+fn legs(line: &[Corner], length: f64) -> Vec<Vec<Corner>> {
     if length <= LONG_M {
         return vec![corners(line)];
     }
     let mut met = 0.0;
-    let (mut head, mut tail) = (vec![first], Vec::new());
+    let (mut head, mut tail) = (line.iter().take(1).copied().collect::<Vec<_>>(), Vec::new());
     for pair in line.windows(2) {
         let &[a, b] = pair else { continue };
         met += apart(a.0, b.0);
@@ -522,9 +572,70 @@ fn legs(line: &[Corner]) -> Vec<Vec<Corner>> {
     vec![corners(&head), corners(&tail)]
 }
 
+/// The run through the corners of `run` from the height of its first to that of its last that sags under the roads like a
+/// string: it gets a corner where the smallest pipe has no room under one, and is straight between those.
+fn sagging(run: &[Corner], built: &Built) -> Vec<Corner> {
+    let (Some(&(_, begin)), Some(&(_, end))) = (run.first(), run.last()) else {
+        return Vec::new();
+    };
+    // the places along it: how far, where, and how high a pipe may lie there
+    let mut places: Vec<(f64, Pt, f64)> = Vec::new();
+    let (mut met, mut turns) = (0.0, Vec::new());
+    for pair in run.windows(2) {
+        let &[a, b] = pair else { continue };
+        let length = apart(a.0, b.0);
+        turns.push(places.len());
+        places.extend(shares(length).map(|t| {
+            let p = between(a, b, t).0;
+            let highest = built
+                .over(p)
+                .map_or(f64::INFINITY, |road| (road - COVER_M - PIPE_MIN_M).max(end));
+            (met + t * length, p, highest)
+        }));
+        met += length;
+    }
+    let last = places.len().saturating_sub(1);
+    let begin = places.first().map_or(begin, |first| begin.min(first.2));
+    let on = |(from, high): (f64, f64), (to, low): (f64, f64), at: f64| {
+        high + (low - high) * (at - from) / (to - from).max(1e-9)
+    };
+    let mut kept: BTreeMap<usize, f64> = BTreeMap::from([(0, begin), (last, end)]);
+    let mut open = vec![(0, last)];
+    while let Some((from, to)) = open.pop() {
+        let corner = |index: usize| Some((places.get(index)?.0, *kept.get(&index)?));
+        let (Some(a), Some(b)) = (corner(from), corner(to)) else {
+            continue;
+        };
+        let worst = (from + 1..to)
+            .filter_map(|index| {
+                let &(at, _, highest) = places.get(index)?;
+                Some((on(a, b, at) - highest, index, highest))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, index, highest)) = worst.filter(|worst| worst.0 > SAG_TOL_M) {
+            kept.insert(index, highest);
+            open.extend([(from, index), (index, to)]);
+        }
+    }
+    // the turns of the way lie on the string
+    for turn in turns {
+        let at = places.get(turn).map_or(0.0, |place| place.0);
+        let corner = |(&index, &height): (&usize, &f64)| Some((places.get(index)?.0, height));
+        if let (Some(a), Some(b)) = (
+            kept.range(..=turn).next_back().and_then(corner),
+            kept.range(turn + 1..).next().and_then(corner),
+        ) {
+            kept.insert(turn, on(a, b, at));
+        }
+    }
+    kept.into_iter()
+        .filter_map(|(index, height)| Some((places.get(index)?.1, height)))
+        .collect()
+}
+
 /// Takes the corners of `run` down where the road over a leg leaves no room for the smallest pipe on it, and never under the
-/// corner after them. Then how wide a pipe fits under all of it, in metres.
-fn fit(run: &mut [Corner], built: &Built, widest: f64) -> f64 {
+/// corner after them.
+fn lowered(mut run: Vec<Corner>, built: &Built) -> Vec<Corner> {
     for index in (1..run.len()).rev() {
         let (Some(&a), Some(&b)) = (run.get(index - 1), run.get(index)) else {
             continue;
@@ -540,6 +651,11 @@ fn fit(run: &mut [Corner], built: &Built, widest: f64) -> f64 {
             corner.1 = highest.max(b.1);
         }
     }
+    run
+}
+
+/// How wide a pipe fits under all of what is built over `run`, in metres, `widest` at most.
+fn room_over(run: &[Corner], built: &Built, widest: f64) -> f64 {
     run.windows(2)
         .filter_map(|pair| match pair {
             &[a, b] => Some((a, b)),
@@ -556,9 +672,57 @@ fn fit(run: &mut [Corner], built: &Built, widest: f64) -> f64 {
         .fold(widest, f64::min)
 }
 
+/// The first way to lay the row along `line` that the smallest pipe fits in under what is built and whose upper mouth shows,
+/// with how wide a pipe fits, `widest` at most. Each of the [`layouts`] is tried with its upper end taken down for the roads
+/// first, and then [`sagging`] under them.
+fn fitted(line: &Line, built: &Built, widest: f64) -> Result<(Vec<Vec<Corner>>, f64), Unlaid> {
+    let begins = line.places.first().map_or(f64::NAN, |place| place.1);
+    let layouts = layouts(&line.places);
+    let straight = layouts.iter().map(|runs| {
+        let runs = runs.iter().cloned();
+        runs.map(|run| lowered(run, built)).collect()
+    });
+    let sagging = layouts
+        .iter()
+        .map(|runs| runs.iter().map(|run| sagging(run, built)).collect());
+    let (mut room, mut buried) = (f64::NEG_INFINITY, false);
+    for runs in straight.chain(sagging) {
+        let runs: Vec<Vec<Corner>> = runs;
+        let width = runs
+            .iter()
+            .map(|run| room_over(run, built, widest))
+            .fold(widest, f64::min);
+        if width < PIPE_MIN_M - ROOM_TOL_M {
+            room = room.max(width);
+            continue;
+        }
+        let now = runs.first().and_then(|run| run.first());
+        let under = now.filter(|now| now.1 < begins - ROOM_TOL_M);
+        if under.is_some_and(|now| line.shows_from.is_some_and(|from| now.1 < from)) {
+            buried = true;
+            continue;
+        }
+        return Ok((runs, width.max(PIPE_MIN_M)));
+    }
+    Err(if buried {
+        Unlaid::Buried
+    } else {
+        Unlaid::Room(PIPE_MIN_M - room)
+    })
+}
+
+/// A pipe of a leg: the place of its middle, the height of its origin, its turns and its scale.
+struct LegPipe {
+    at: Pt,
+    height: f64,
+    yaw: f64,
+    pitch: f64,
+    scale: f64,
+}
+
 /// The pipes of one straight leg from `a` to `b`, `width` metres wide at most and [`PIPE_MIN_M`] at least, which meet end to
 /// end and cover it.
-fn leg_pipes(a: Corner, b: Corner, width: f64, pipe: &Pipe) -> Vec<(Pt, f64, f64, f64, f64)> {
+fn leg_pipes(a: Corner, b: Corner, width: f64, pipe: &Pipe) -> Vec<LegPipe> {
     let plan = apart(a.0, b.0);
     if plan < 1e-6 {
         return Vec::new();
@@ -581,10 +745,51 @@ fn leg_pipes(a: Corner, b: Corner, width: f64, pipe: &Pipe) -> Vec<(Pt, f64, f64
     (0..count)
         .map(|n| {
             let middle = (f64::from(n) + 0.5) * length - over;
-            let (p, bottom) = between(a, b, middle / whole);
-            let pitch = if pipe.axis_x { 0.0 } else { lean };
-            let height = bottom - pipe.bottom * scale / pitch.cos();
-            (p, height, yaw_for(pipe, heading), pitch, scale)
+            let (at, bottom) = between(a, b, middle / whole);
+            LegPipe {
+                at,
+                height: bottom - pipe.bottom * scale / lean.cos(),
+                yaw: yaw_for(pipe, heading),
+                pitch: if pipe.axis_x { 0.0 } else { lean },
+                scale,
+            }
+        })
+        .collect()
+}
+
+/// The pipes along `runs`, `width` metres wide at most, named after the line `named` from its number `slot` on.
+fn pipes_along(
+    runs: &[Vec<Corner>],
+    width: f64,
+    pipe: &Pipe,
+    (named, slot): (&str, &mut u32),
+) -> Vec<PlacedPipe> {
+    runs.iter()
+        .flat_map(|run| run.windows(2))
+        .filter_map(|pair| match pair {
+            &[a, b] => Some(leg_pipes(a, b, width, pipe)),
+            _ => None,
+        })
+        .flatten()
+        .map(|laid| {
+            let id = ObjectId {
+                feature: named.to_string(),
+                preset: PIPE_PRESET.to_string(),
+                slot: *slot,
+            };
+            *slot = slot.saturating_add(1);
+            PlacedPipe {
+                object: PlacedObject {
+                    id: Some(id),
+                    model: pipe.model.clone(),
+                    x: laid.at.0,
+                    y: laid.at.1,
+                    yaw: laid.yaw,
+                    scale: laid.scale,
+                },
+                height: laid.height,
+                pitch: laid.pitch,
+            }
         })
         .collect()
 }
@@ -592,7 +797,8 @@ fn leg_pipes(a: Corner, b: Corner, width: f64, pipe: &Pipe) -> Vec<(Pt, f64, f64
 /// The rows of pipes under the roads and tracks of `passages`, whose water the `spans` leave out: one for each way of the
 /// water, in the order of the passages. `built` is where the roads, tracks and lots stand, `ground` the finished terrain and
 /// `seen` whether water is seen at a place: where it is under the road itself the water goes through in the open, and no
-/// pipe is laid. Nor is one where the road leaves no room for the smallest ([`crate::water::passages::closed`]).
+/// pipe is laid (a bridge among them is there because its water is closed). Every other crossing that gets no row is among
+/// [`Rows::left`], with what is in the way.
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
@@ -607,84 +813,81 @@ pub fn pipe_rows(
     built: &Built,
     ground: &dyn Fn(Pt) -> f64,
     seen: &dyn Fn(Pt) -> bool,
-) -> Vec<PipeRow> {
+) -> Rows {
     let _span = tracing::debug_span!("fn.water.pipe_rows").entered();
     let sound = |v: f64| v.is_finite() && v > 0.0;
     if !(sound(pipe.length) && sound(pipe.diameter) && pipe.bottom.is_finite()) {
-        return Vec::new();
+        return Rows::default();
     }
     let ways = Ways::of(net, levels, spans, ground);
-    let mut done: BTreeSet<SpanAt> = BTreeSet::new();
-    let mut slots: BTreeMap<&str, u32> = BTreeMap::new();
-    let mut out = Vec::new();
+    // the crossings whose water is shut, by the span that holds them
+    let mut shut: Vec<(SpanAt, &WaterCrossing)> = Vec::new();
     for passage in passages {
         let crossing = &passage.crossing;
         let at = ways
             .places
             .get(crossing.reach.as_str())
             .and_then(|&reach| ways.holding(reach, crossing.along_m));
-        let Some(at) = at.filter(|at| !done.contains(at)) else {
-            continue;
-        };
-        if seen(crossing.at) {
+        let open = crossing.kind == CrossingKind::Culvert && seen(crossing.at);
+        if let Some(at) = at.filter(|_| !open) {
+            shut.push((at, crossing));
+        }
+    }
+    let name = |reach: usize| net.reaches.get(reach).map_or("", |reach| &reach.id);
+    let mut done: BTreeSet<SpanAt> = BTreeSet::new();
+    let mut slots: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut out = Rows::default();
+    for &(at, crossing) in &shut {
+        if done.contains(&at) {
             continue;
         }
         for through in ways_through(&ways, at, &mut done) {
-            let line = line_of(&ways, &through, built, ground);
-            let mut runs = legs(&line);
-            let width = runs
-                .iter_mut()
-                .map(|run| fit(run, built, pipe.diameter))
-                .fold(pipe.diameter, f64::min);
-            if width < PIPE_MIN_M - ROOM_TOL_M {
-                continue;
-            }
-            let slot = slots.entry(crossing.line.as_str()).or_insert(0);
-            let pipes: Vec<PlacedPipe> = runs
+            let mut over: Vec<&WaterCrossing> = shut
                 .iter()
-                .flat_map(|run| run.windows(2))
-                .filter_map(|pair| match pair {
-                    &[a, b] => Some(leg_pipes(a, b, width.max(PIPE_MIN_M), pipe)),
-                    _ => None,
-                })
-                .flatten()
-                .map(|(p, height, yaw, pitch, scale)| {
-                    let id = ObjectId {
-                        feature: crossing.line.clone(),
-                        preset: PIPE_PRESET.to_string(),
-                        slot: *slot,
-                    };
-                    *slot = slot.saturating_add(1);
-                    PlacedPipe {
-                        object: PlacedObject {
-                            id: Some(id),
-                            model: pipe.model.clone(),
-                            x: p.0,
-                            y: p.1,
-                            yaw,
-                            scale,
-                        },
-                        height,
-                        pitch,
+                .filter(|(at, _)| through.spans.contains(at))
+                .map(|&(_, crossing)| crossing)
+                .collect();
+            if over.is_empty() {
+                // an arm that joins the water under the road
+                over.push(crossing);
+            }
+            let named = over.first().map_or("", |first| &first.line);
+            let laid = line_of(&ways, &through, built, ground)
+                .ok_or(Unlaid::NoBed)
+                .and_then(|line| fitted(&line, built, pipe.diameter))
+                .and_then(|(runs, width)| {
+                    let slot = slots.entry(named).or_insert(0);
+                    let pipes = pipes_along(&runs, width, pipe, (named, slot));
+                    (!pipes.is_empty()).then_some(pipes).ok_or(Unlaid::NoBed)
+                });
+            match laid {
+                Ok(pipes) => out.rows.push(PipeRow {
+                    pipes,
+                    taken: through
+                        .spans
+                        .iter()
+                        .filter_map(|&at| {
+                            let (from_m, to_m) = ways.span(at)?;
+                            Some(Part {
+                                reach: name(at.0).to_string(),
+                                from_m,
+                                to_m,
+                            })
+                        })
+                        .collect(),
+                    serves: over.iter().map(|crossing| crossing.line.clone()).collect(),
+                }),
+                Err(why) => out.left.extend(over.into_iter().map(|crossing| {
+                    Left {
+                        crossing: crossing.clone(),
+                        reach: through
+                            .spans
+                            .first()
+                            .map_or_else(String::new, |first| name(first.0).to_string()),
+                        why,
                     }
-                })
-                .collect();
-            if pipes.is_empty() {
-                continue;
+                })),
             }
-            let taken = through
-                .spans
-                .iter()
-                .filter_map(|&at| {
-                    let (from_m, to_m) = ways.span(at)?;
-                    Some(Part {
-                        reach: net.reaches.get(at.0)?.id.clone(),
-                        from_m,
-                        to_m,
-                    })
-                })
-                .collect();
-            out.push(PipeRow { pipes, taken });
         }
     }
     out

@@ -564,6 +564,10 @@ flows into, which keeps its level, or the limit of 4 m the water comes down by, 
 within its grade. The road was asked to rise for it in both height solves. A railway's height or a road drawn a little further up the
 water helps.
 
+A finding that says the road "closes" the water was made when the pipes were laid on the finished ground. There the height is enough at the
+road, but not for a whole row from bed to bed; or the bed falls so much right at the road that a pipe which fits under it would end
+in the ground on its upper side; or the water has no bed there that a pipe could lie on. Every crossing is told once.
+
 **`river_wider_than_pieces` (warning)**
 A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
 stretch needs (the ground's width at the water level plus 0.3 m a side); a side that does not close within the top of
