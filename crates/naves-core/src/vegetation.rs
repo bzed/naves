@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use tree_line::TreeLineFrom;
+
 pub mod bands;
 pub mod belt;
 pub mod edits;
@@ -17,6 +19,7 @@ pub mod measured;
 pub mod region;
 pub mod stands;
 pub mod tags;
+pub mod tree_line;
 
 /// Whether the vegetation stage runs in a build (the default of `naves_export::generate::Stages`).
 /// On since 2026-12-25 (maintainer decision). With it off a build makes the objects, ground classes, terrain and
@@ -62,6 +65,10 @@ pub struct VegetationReport {
     /// file with a measurement. Counted before the smoothing, so the shares need not add up to
     /// `density_measured_share`.
     pub density_by_source: BTreeMap<String, f64>,
+    /// The real height of the tree line that the bands follow, in metres; `None` for bands without trees.
+    pub tree_line_m: Option<f64>,
+    /// What the tree line was taken from; `None` for bands without trees.
+    pub tree_line_from: Option<TreeLineFrom>,
     /// The real height of the highest measured trees, in metres, where the build moved the tree line to it.
     pub tree_limit_m: Option<f64>,
     /// The line that the sizes of the trees follow, in real metres, where it lies below the tree line of the bands: the

@@ -163,7 +163,7 @@ fn add_row(sums: &mut [Sums], row: &[u8], half: usize) {
     }
 }
 
-fn ratio(part: u64, whole: u64) -> f64 {
+pub(super) fn ratio(part: u64, whole: u64) -> f64 {
     #[expect(clippy::cast_precision_loss, reason = "cell counts are far below 2^53")]
     if whole == 0 {
         0.0

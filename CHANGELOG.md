@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The tree line of a mountain map without tree cover data comes from the drawn forest**: the highest wood of
+  OpenStreetMap and the land cover, instead of a fixed height (2000 m real on a temperate map). The dwarf-pine belt then
+  lies above the wood that is really there. `report.json` names the line and its source (`tree_line_m`,
+  `tree_line_from`), and a mountain map without a tree cover file gets a warning that `naves treecover fetch` gets the
+  measured density. Your own `[[vegetation.band]]` stay as they are.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.

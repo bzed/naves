@@ -36,6 +36,7 @@ use naves_core::vegetation::measured::{
     MeasuredCover, highest_trees_m, spacing_for_cover, tree_limit_m,
 };
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf};
+use naves_core::vegetation::tree_line::drawn_tree_line_m;
 use naves_formats::osm::{Node, OsmData, Way};
 use veg::{Veg, covered_rect, flat_sized, plain, project};
 
@@ -781,6 +782,118 @@ fn own_bands_are_kept() {
     }];
     let mut v = slope(p, 1000.0, 3200.0);
     assert_eq!(limit_of(&mut v, trees_below(1700.0)), None);
+}
+
+/// A map whose ground rises to the north from `south_m` to `north_m` real, with the land cover `code(x, real height)`
+/// and the areas of `osm`.
+fn drawn(
+    p: Project,
+    heights: (f64, f64),
+    code: impl Fn(f64, f64) -> u8,
+    osm: impl Fn(&MapGeo) -> OsmData,
+) -> Veg {
+    let (south_m, north_m) = heights;
+    let bare = slope(p, south_m, north_m);
+    let at_height = |x: f64, y: f64| code(x, south_m + (north_m - south_m) * y / 1000.0);
+    let osm = osm(&bare.frame);
+    Veg::new(
+        bare.p,
+        Some(&at_height),
+        osm,
+        Surroundings::default(),
+        bare.hm,
+    )
+}
+
+fn no_osm(_: &MapGeo) -> OsmData {
+    OsmData::default()
+}
+
+fn drawn_line(v: &Veg) -> Option<f64> {
+    drawn_tree_line_m(&v.p, &v.hm, &v.forest)
+}
+
+fn wood_below(top_m: f64) -> impl Fn(f64, f64) -> u8 {
+    move |_, h| if h < top_m { 10 } else { 30 }
+}
+
+#[test]
+fn the_drawn_wood_gives_the_tree_line() {
+    let line = |heights, top_m| drawn_line(&drawn(project(), heights, wood_below(top_m), no_osm));
+    assert_eq!(line((1000.0, 3200.0), 1745.0), Some(1750.0));
+    // 400 m below the 2000 m of the profile is the lowest that counts
+    assert_eq!(line((1000.0, 3200.0), 1595.0), Some(1600.0));
+    assert_eq!(line((1000.0, 3200.0), 1545.0), None);
+    // wood to the top, or on all but one step: no line can be seen
+    assert_eq!(line((1000.0, 1900.0), 3000.0), None);
+    assert_eq!(line((1000.0, 1800.0), 1745.0), None);
+    // wood on 10 % of a step makes it one with trees, less does not
+    let strip = |east: f64| {
+        let code = move |x, h| {
+            if h < 1695.0 || (h < 1895.0 && x < east) {
+                10
+            } else {
+                30
+            }
+        };
+        drawn_line(&drawn(project(), (1000.0, 3200.0), code, no_osm))
+    };
+    assert_eq!(strip(80.0), Some(1700.0));
+    assert_eq!(strip(130.0), Some(1900.0));
+    // the heights are real ones whatever the height scale
+    let mut p = project();
+    p.scale.height = 0.5;
+    let half = drawn(p, (1000.0, 3200.0), wood_below(1745.0), no_osm);
+    assert_eq!(drawn_line(&half), Some(1750.0));
+}
+
+/// A closed way around the rectangle from `low` to `high` (map metres), with the tag `key=value`.
+fn area(frame: &MapGeo, low: (f64, f64), high: (f64, f64), key: &str, value: &str) -> OsmData {
+    let corners = [low, (high.0, low.1), high, (low.0, high.1)];
+    let mut osm = OsmData::default();
+    for (id, (x, y)) in (1..).zip(corners) {
+        let (lat, lon) = frame.to_geo(x, y).unwrap();
+        osm.nodes.insert(
+            id,
+            Node {
+                id,
+                lat,
+                lon,
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+    let way = Way {
+        id: 1,
+        nodes: vec![1, 2, 3, 4, 1],
+        tags: [(key.to_owned(), value.to_owned())].into(),
+    };
+    osm.ways.insert(1, way);
+    osm
+}
+
+#[test]
+fn drawn_scrub_is_no_wood() {
+    // the land cover sees trees up to 1945 m, and a map draws scrub from about 1745 m up
+    let from = 1000.0 * 745.0 / 2200.0;
+    let v = drawn(project(), (1000.0, 3200.0), wood_below(1945.0), |frame| {
+        area(frame, (0.0, from), (1000.0, 999.0), "natural", "scrub")
+    });
+    assert_eq!(drawn_line(&v), Some(1750.0));
+}
+
+#[test]
+fn drawn_wood_does_not_move_own_bands() {
+    let mut p = project();
+    p.vegetation.bands = vec![BandSetting {
+        below_m: 2000.0,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: BTreeMap::new(),
+    }];
+    let v = drawn(p, (1000.0, 3200.0), wood_below(1745.0), no_osm);
+    assert_eq!(drawn_line(&v), None);
 }
 
 #[test]

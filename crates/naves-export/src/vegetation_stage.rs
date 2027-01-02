@@ -42,6 +42,7 @@ use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest};
 use naves_core::vegetation::measured::{MeasuredCover, tree_limit_m};
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
+use naves_core::vegetation::tree_line::{TreeLineFrom, drawn_tree_line_m};
 use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
@@ -61,8 +62,10 @@ pub struct VegetationGround {
     pub forest: Forest,
     /// How far the build moved the terrain.
     pub earth: Earthwork,
-    /// The altitude bands of the project, with the tree line moved to `tree_limit_m` where there is one.
+    /// The altitude bands of the project, with the tree line moved to `tree_line`.
     pub bands: Vec<Band>,
+    /// The tree line (real metres) and what it was taken from; `None` for bands without trees.
+    pub tree_line: Option<(f64, TreeLineFrom)>,
     /// The measured tree cover of the forest and the belt; `None` when the project lists no tree cover file.
     pub measured: Option<MeasuredCover>,
     /// The highest measured trees, when they moved the tree line (real metres).
@@ -133,12 +136,10 @@ pub(crate) fn unreadable_tree_cover(
 }
 
 /// The measured cover of `outline` from the tree cover files of the project and the height of the highest trees
-/// (measured density design 5.3 to 5.5), with the tree line of `bands` moved to it. Nothing is read when the project
-/// lists no file.
+/// (measured density design 5.3 to 5.5). Nothing is read when the project lists no file.
 fn measured_cover(
     input: &GroundInput<'_>,
     outline: &Forest,
-    bands: &mut Vec<Band>,
 ) -> Result<(Option<MeasuredCover>, Option<f64>), BuildError> {
     let project = input.project;
     if project.sources.tree_cover.is_empty() {
@@ -152,10 +153,34 @@ fn measured_cover(
         outline,
     )?;
     let limit = tree_limit_m(project, &cover, input.heightmap, outline)?;
-    if let Some(line) = limit {
-        *bands = with_tree_line(bands, line);
-    }
     Ok((Some(measured.with_belt(project, &cover, limit)?), limit))
+}
+
+/// The bands of the map and its tree line from the best source that gives one (mountain forest design 1): the
+/// project's own bands as they are, the highest measured trees (`measured_m`), the highest drawn wood, the profile.
+fn bands_and_tree_line(
+    input: &GroundInput<'_>,
+    outline: &Forest,
+    measured_m: Option<f64>,
+) -> (Vec<Band>, Option<(f64, TreeLineFrom)>) {
+    let project = input.project;
+    let bands = project_bands(project);
+    let Some(line) = tree_line_m(&bands) else {
+        return (bands, None);
+    };
+    if !project.vegetation.bands.is_empty() {
+        return (bands, Some((line, TreeLineFrom::Bands)));
+    }
+    let found = measured_m
+        .map(|line| (line, TreeLineFrom::TreeCover))
+        .or_else(|| {
+            drawn_tree_line_m(project, input.heightmap, outline)
+                .map(|line| (line, TreeLineFrom::DrawnWood))
+        });
+    match found {
+        Some((line, from)) => (with_tree_line(&bands, line), Some((line, from))),
+        None => (bands, Some((line, TreeLineFrom::Profile))),
+    }
 }
 
 /// The ground under the vegetation (design 5.4 and 9): the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
@@ -183,9 +208,9 @@ pub fn ground_for_vegetation(
         input.surroundings,
         input.project.scale.horizontal,
     );
-    let mut bands = project_bands(input.project);
     // before the floor, which needs the moved tree line
-    let (measured, tree_limit_m) = measured_cover(input, &outline, &mut bands)?;
+    let (measured, tree_limit_m) = measured_cover(input, &outline)?;
+    let (bands, tree_line) = bands_and_tree_line(input, &outline, tree_limit_m);
     let size_line_m = (Wander::of(input.project).profile == TreeLineProfile::Alpine)
         .then(|| measured.as_ref().and_then(MeasuredCover::highest_trees_m))
         .flatten()
@@ -211,6 +236,7 @@ pub fn ground_for_vegetation(
         forest: outline,
         earth,
         bands,
+        tree_line,
         measured,
         tree_limit_m,
         size_line_m,
@@ -715,6 +741,8 @@ fn fill_report(
     built.report.followers_dropped_site = fills.worst_follower_drop.map(|(_, at)| at);
     built.report.line_gap_cells = p.ground.line_gap_cells;
     built.report.earthwork_cells = p.ground.earthwork_cells;
+    built.report.tree_line_m = p.ground.tree_line.map(|(line, _)| line);
+    built.report.tree_line_from = p.ground.tree_line.map(|(_, from)| from);
     built.report.tree_limit_m = p.ground.tree_limit_m;
     built.report.size_line_m = p.ground.size_line_m;
     if let Some(measured) = &p.ground.measured {

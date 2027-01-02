@@ -642,6 +642,11 @@ can still carry trees. Run
 [`naves treecover fetch`](cli.md#naves-treecover-fetch): where the measured trees go higher than the bands, the tree
 line moves to them. Or set higher `[[vegetation.band]]`; with bands of your own the warning asks for that only.
 
+**`the map rises above the tree line (... m) and lists no tree cover file ...` (warning)**
+The map has ground above and below the tree line (the height in the message), and how dense the forest stands there is
+made up by a seeded noise. Run [`naves treecover fetch`](cli.md#naves-treecover-fetch) for the measured density and the
+measured tree line. The map builds without it too.
+
 **The forests look random, not like the real ones**
 No tree cover file is listed in `sources.tree_cover` (the build says that the forest density is random), or none
 measures the place (`density_measured_share` in `report.json` is low). Run [`naves treecover fetch`](cli.md#naves-treecover-fetch).

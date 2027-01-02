@@ -124,7 +124,7 @@ use naves_core::validate::{
 };
 use naves_core::vegetation::belt::split_belt;
 use naves_core::vegetation::floor::{FloorInput, conifer_shares};
-use naves_core::vegetation::region::map_warnings;
+use naves_core::vegetation::region::{map_warnings, tree_cover_warning};
 use naves_core::vegetation::tags::project_tags;
 use naves_core::vegetation::{TREE_PRESET, VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
@@ -12682,6 +12682,11 @@ pub(crate) fn generate_in_pool(
                 &mut surfaces,
             )?;
             stop.check()?;
+            warnings.extend(tree_cover_warning(
+                project,
+                &heightmap,
+                ground.tree_line.map(|(line, _)| line),
+            ));
             if project.sources.tree_cover.is_empty()
                 && project.vegetation.density > 0.0
                 && ground.forest.has_forest()

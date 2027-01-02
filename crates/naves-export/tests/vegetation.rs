@@ -2890,6 +2890,95 @@ fn the_report_says_where_the_trees_get_small() {
 }
 
 #[test]
+fn the_report_says_where_the_tree_line_comes_from() {
+    // about 1680 m at the west edge to 2280 m at the east, and forest in the west up to about 1860 m
+    let (_dir, env, proj, mut p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1300.0,
+        ..Opts::default()
+    });
+    let line = |p: &Project| {
+        let report = generate_with(&proj, p, &env.tools(), on(), &quiet)
+            .unwrap()
+            .vegetation_report
+            .unwrap();
+        let v = serde_json::to_value(report).unwrap();
+        (
+            v["tree_line_m"].as_f64(),
+            v["tree_line_from"].as_str().map(str::to_owned),
+        )
+    };
+    let from = |line: f64, source: &str| (Some(line), Some(source.to_owned()));
+    // forest to the top of the map: the height of the profile
+    assert_eq!(line(&p), from(2000.0, "profile"));
+    let mut ground = GroundEdits::default();
+    ground
+        .add_area(ground_square(
+            &p,
+            (800.0, 500.0),
+            500.0,
+            SurfaceClass::Grass,
+        ))
+        .unwrap();
+    ground.save(&proj).unwrap();
+    let (drawn, source) = line(&p);
+    assert_eq!(source.as_deref(), Some("drawn_wood"));
+    let drawn = drawn.unwrap();
+    assert!((1850.0..=1900.0).contains(&drawn), "{drawn}");
+    // measured trees win over it
+    list_cover(
+        &proj,
+        &mut p,
+        listed("hansen.tif", "CC BY 4.0", false),
+        &cover_below(0.6, 1300.0, 1740.0),
+    );
+    let (measured, source) = line(&p);
+    assert_eq!(source.as_deref(), Some("tree_cover"));
+    assert!(measured.unwrap() < drawn, "{measured:?}");
+    // and the project's own bands over everything
+    p.vegetation.bands = vec![BandSetting {
+        below_m: 1750.0,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: std::collections::BTreeMap::new(),
+    }];
+    assert_eq!(line(&p), from(1750.0, "bands"));
+}
+
+#[test]
+fn a_mountain_map_without_tree_cover_is_warned() {
+    let said = |base_m: f32, slope: f64, climate: Climate| {
+        let (_dir, env, proj, mut p) = setup_with(Opts {
+            slope,
+            base_m,
+            climate,
+            ..Opts::default()
+        });
+        let count = |p: &Project| {
+            generate_with(&proj, p, &env.tools(), on(), &quiet)
+                .unwrap()
+                .warnings
+                .iter()
+                .filter(|w| w.contains("naves treecover fetch"))
+                .count()
+        };
+        let without = count(&p);
+        list_cover(
+            &proj,
+            &mut p,
+            listed("all.tif", "CC BY 4.0", false),
+            &cover_tiff(WEST, |_| 60),
+        );
+        (without, count(&p))
+    };
+    assert_eq!(said(1400.0, 0.6, Climate::Temperate), (1, 0));
+    // no ground above the line, and a profile without a belt
+    assert_eq!(said(500.0, 0.6, Climate::Temperate), (0, 0));
+    assert_eq!(said(700.0, 0.5, Climate::Cold), (0, 0));
+}
+
+#[test]
 fn a_map_above_the_tree_line_is_warned_only_when_the_stage_runs() {
     let (_dir, env, proj, p) = setup_with(Opts {
         base_m: 2500.0,

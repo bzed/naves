@@ -57,7 +57,21 @@ Isles, Iceland, the north side of the Caucasus and up to the Urals; without Made
 and Cyprus) gets a warning when it uses them, and so does a map
 that lies wholly above the tree line without tree cover data (see [Troubleshooting](troubleshooting.md#vegetation)).
 
-**The tree line.** A plant does not use the real height of its place but an *effective height*: the real height, plus
+**Where the tree line lies.** The first of these that gives a line counts, and the last band with trees then ends there:
+
+1. your own `[[vegetation.band]]`, used as they are;
+2. the highest measured trees of the [tree cover files](#measured-tree-cover);
+3. the highest drawn wood: the forest outline of OpenStreetMap and the land cover. Of the steps of 50 m real height
+   with at least 5 ha real, it is the top of the highest with wood on a tenth of its ground. Ground that OpenStreetMap
+   draws as scrub, rock or other open land is no wood, also where the land cover sees trees on it. At least two such
+   steps without wood must lie above the line, and it may be no more than 400 m below that of the profile;
+4. the height of the profile (2000 m for a temperate map).
+
+With a line from 2 or 3 the belt of bushes above it is 150 m deep. The report names the line and where it comes from
+(`tree_line_m`, `tree_line_from`). A map of the alpine profile that rises above its tree line and lists no tree cover
+file gets a warning: `naves treecover fetch` gets the measured line and density.
+
+**The tree line of a place.** A plant does not use the real height of its place but an *effective height*: the real height, plus
 a smooth noise (two octaves of about 400 m and 120 m real, at most 60 m in all) that makes a boundary wander up and
 down the slope instead of following one contour, plus an aspect term: on a temperate map up to 80 m on a south-facing
 slope and minus up to 80 m on a north-facing one, in proportion to the slope (nothing on flat ground; on a map of the
@@ -271,7 +285,8 @@ measured, and lists it in [`sources.tree_cover`](project-file.md#sourcestree_cov
 30 m after it. The Copernicus data leaves out some dwarf pine (where its images cannot tell it from trees), so the
 dwarf-pine belt can come out barer than it is in reality. With the data the forest is as
 closed or open at each place as it is in reality. Without a listed file the density is random, as described in
-*Stands and crowns* below; a build with a forest says so once in its progress lines.
+*Stands and crowns* below; a build with a forest says so once in its progress lines, and one of a mountain map in its
+warnings.
 
 **Where it is measured.** At a place, the first listed file with a measurement counts. The value of a forest cell is
 the mean of the measurements within a disc 50 m real across, over forest cells only, so that a meadow beside a wood
@@ -296,8 +311,8 @@ more than 400 m below the line of the profile, the `low_growth` data covers less
 has no `[[vegetation.band]]` of its own. The bands then end their trees there, and the belt above it is assumed: 30 %
 cover at the line, falling to nothing 150 m real higher, patchy by a seeded noise; where the data has more, the data
 counts. In a measured or assumed belt, a cover of 60 % or more is a closed thicket (on the profile that has thickets)
-and less gives patches that cover that share. Where the tree line cannot be taken this way and there is no
-`low_growth` data, the belt is as described above.
+and less gives patches that cover that share. Where the tree line cannot be taken this way, it comes from the drawn wood
+or the profile (see *Where the tree line lies*), and without `low_growth` data the belt is as described above.
 
 The build writes the credit of every listed file to `ATTRIBUTION.txt` (see [Credits](credits.md)), and the report says
 how much was measured (see *The report*). A listed file that is missing or cannot be read stops the build.
@@ -510,6 +525,8 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `earthwork_cells` | ground cells that earthwork turned to rock or grass |
 | `density_measured_share` | the share of the forest cells whose tree cover is measured, 0 to 1; 0 without a tree cover file |
 | `density_by_source` | per listed tree cover file (by its path), the share of the forest cells where it is the first file with a measurement; counted before smoothing, so the shares need not add up to `density_measured_share` |
+| `tree_line_m` | the real height of the tree line of the bands, `null` for bands without trees |
+| `tree_line_from` | where that line comes from: `bands` (your own), `tree_cover`, `drawn_wood` or `profile` |
 | `tree_limit_m` | the real height of the highest measured trees where the tree line was moved to it, else `null` |
 | `size_line_m` | the real height that the sizes of the trees follow where it lies below the tree line of the bands: the highest measured trees (alpine profile), else `null` |
 

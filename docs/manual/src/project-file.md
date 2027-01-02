@@ -383,8 +383,8 @@ Which trees grow at which height. Without any `[[vegetation.band]]` the bands of
 temperate climate: beech, oak, ash, maple, birch, spruce and pine below 800 m, mostly spruce and beech to 1400 m,
 spruce and larch to 1800 m, a sparse larch and spruce tree line to 2000 m, a belt of dwarf pines to 2300 m, nothing
 above; a cold climate has birch and spruce to 1200 m and a belt to 1350 m, a dry one pine and olive to 1500 m and a belt
-to 1700 m). One or more
-`[[vegetation.band]]` entries replace that whole table.
+to 1700 m). The tree line of these default bands moves to that of the map where tree cover data or the drawn forest
+shows one ([Vegetation](vegetation.md)). One or more `[[vegetation.band]]` entries replace that whole table.
 
 ```toml
 [[vegetation.band]]
