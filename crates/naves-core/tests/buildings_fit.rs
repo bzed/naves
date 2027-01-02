@@ -677,17 +677,14 @@ fn halls_keep_to_the_height_of_their_place_and_churches_to_none() {
 
 #[test]
 fn a_school_and_a_clinic_keep_their_own_model_whatever_its_storeys() {
-    // one can tell a school from an office block only by its model: it stays one where it has the size of the building
-    for (tag, own) in [
-        ("school", Category::School),
-        ("clinic", Category::Hospital),
-    ] {
+    // one can tell a school from a block of offices or flats only by its model: it stays one where it has the size of the building
+    for (tag, own) in [("school", Category::School), ("clinic", Category::Hospital)] {
         let models = [
             BuildingModel {
                 storeys: 4,
                 ..model("own", own, 48.0, 26.0)
             },
-            model("office", Category::Office, 30.0, 18.0),
+            model("house", Category::House, 20.0, 14.0),
         ];
         let set = ModelSet::new(&models);
         let standing = Standing {
@@ -700,7 +697,11 @@ fn a_school_and_a_clinic_keep_their_own_model_whatever_its_storeys() {
             provisional(&site, own, standing, &suits, &set, 1).map(|m| m.path.clone())
         };
         assert_eq!(of(50.0, 27.0).as_deref(), Some("own"), "{tag}");
-        assert_eq!(of(28.0, 16.0).as_deref(), Some("office"), "{tag}: too large for it");
+        assert_eq!(
+            of(20.0, 14.0).as_deref(),
+            Some("house"),
+            "{tag}: too large for it"
+        );
     }
 }
 
