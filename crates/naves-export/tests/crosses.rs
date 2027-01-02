@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use common::pbf_tagged;
 use crosses_fake::write_cross_models;
 use naves_core::crosses::{CROSS_MODELS, CROSS_PRESET, CROSSES_ENABLED, SUMMIT_CROSS};
+use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
+use naves_core::heightmap::MapGeo;
 use naves_core::objects::PlacedObject;
 use naves_core::project::Project;
 use naves_export::build::build_with;
@@ -442,4 +444,112 @@ fn two_builds_are_equal() {
     };
     let first = read(&map);
     assert_eq!(first, read(&map));
+}
+
+/// Writes the user's edit `action` of the cross `object`.
+fn edit(map: &Map, object: &PlacedObject, action: ObjectAction) {
+    let mut edits = ObjectEdits::load(&map.proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: object.id.clone().unwrap(),
+            generated_model: object.model.clone(),
+            generated_at: geo(map, object.x, object.y),
+            generated_yaw_deg: object.yaw.to_degrees(),
+            edit: action,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&map.proj).unwrap();
+}
+
+fn geo(map: &Map, x: f64, y: f64) -> (f64, f64) {
+    MapGeo::new(&map.load()).unwrap().to_geo(x, y).unwrap()
+}
+
+/// The cross of the summit that says it has one.
+fn summit_cross(generated: &Generated) -> PlacedObject {
+    (generated.crosses.objects.iter())
+        .find(|c| feature_of(c) == "node/101")
+        .unwrap()
+        .clone()
+}
+
+fn moved(map: &Map, cross: &PlacedObject) -> ObjectAction {
+    ObjectAction::Moved {
+        at: geo(map, cross.x + 50.0, cross.y),
+        yaw_deg: 0.0,
+    }
+}
+
+#[test]
+fn a_moved_cross_stays_when_the_data_has_no_cross_any_more() {
+    let map = Map::new(true);
+    let cross = summit_cross(&map.generate(on()));
+    edit(&map, &cross, moved(&map, &cross));
+    // the next import has no peak, no cross and no shrine
+    let fresh = project(&map.proj, false);
+    naves_export::osm_import::import(&map.proj, &fresh, true).unwrap();
+    let generated = map.generate(on());
+    let crosses = &generated.crosses.objects;
+    assert_eq!(crosses.len(), 1, "{crosses:?}");
+    assert_eq!(crosses[0].id, cross.id);
+    assert!((crosses[0].x - cross.x - 50.0).abs() < 0.1, "{crosses:?}");
+    assert!(
+        (generated.warnings.iter()).any(|w| w.contains("node/101")),
+        "{:?}",
+        generated.warnings
+    );
+}
+
+#[test]
+fn an_edit_that_needs_a_missing_model_waits() {
+    let map = Map::new(true);
+    let built = map.generate(on());
+    let cross = summit_cross(&built);
+    edit(&map, &cross, moved(&map, &cross));
+    write_cross_models(&map.env, 0.0, &[SUMMIT_CROSS.path]);
+    let generated = map.generate(on());
+    assert!(
+        (generated.crosses.objects.iter()).all(|c| c.model != SUMMIT_CROSS.path),
+        "{:?}",
+        generated.crosses.objects
+    );
+    let warning = "1 edit(s) of crosses wait until their models are installed";
+    assert!(
+        generated.warnings.iter().any(|w| w == warning),
+        "{:?}",
+        generated.warnings
+    );
+    map.build(on());
+}
+
+#[test]
+fn a_model_that_only_the_server_has_is_left_out() {
+    let map = Map::new(true);
+    let server = map.env.server.join("addons/structures.pbo");
+    let whole = std::fs::read(&server).unwrap();
+    write_cross_models(&map.env, 0.0, &[SUMMIT_CROSS.path]);
+    std::fs::write(&server, whole).unwrap();
+    // the build takes the models from the client
+    map.build(on());
+    assert_eq!(map.report()["crosses"]["summit_shown"], 0);
+}
+
+#[test]
+fn a_rock_in_the_place_of_a_cross_is_checked_like_the_rocks() {
+    let map = Map::new(true);
+    let cross = summit_cross(&map.generate(on()));
+    let stone = naves_core::rocks::STONE_MODELS[0].path;
+    edit(
+        &map,
+        &cross,
+        ObjectAction::Replaced {
+            model: stone.to_owned(),
+        },
+    );
+    // this install does not have it
+    let error = build_with(&map.proj, &map.env.tools(), on(), &|_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(stone), "{error}");
 }

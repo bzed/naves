@@ -14,7 +14,9 @@ it off ([Project file](project-file.md#crosses)).
 ## Which summits get a cross
 
 A `natural=peak` gets one when OpenStreetMap says so, and a `man_made=cross` point always stands. A cross point within
-120 m (real metres, before the map's scale) of a summit *is* that summit's cross, so there is one cross and not two.
+120 m (real metres, before the map's scale) of a summit, or on the summit itself, *is* that summit's cross, so there is one
+cross and not two. A point that is a `man_made=cross` and a wayside cross or shrine too is a summit's cross near a summit,
+and a wayside cross elsewhere.
 
 A summit that says nothing gets a cross only where crosses are common in the data of this map: at least five summits
 show one, and they are at least a tenth of the named summits. And only a summit that has a `name`, that is prominent (its
@@ -28,13 +30,13 @@ is mapped, on its own.
 ## Where a cross stands
 
 A summit cross stands at the highest place of the built terrain within 60 m of the mapped place, but not on or within
-4 m of a road, a rail bed, a building, a water bank or a lot, and not on a path. A `man_made=cross` that belongs to no
+4 m of a road, a rail bed, a building, a water bank, a lot or another cross, and not on a path. A `man_made=cross` that belongs to no
 summit stands where it is mapped, or at the nearest free place. A summit whose highest places are all taken gets no cross,
 and the report counts it.
 
 A wayside cross or shrine stands where it is mapped. One that stands on a road or a path moves 1.5 m beside its edge and
 faces it, on the other side where its own is taken by another road or a railway, and at a fork at the nearest place between the
-roads; one that cannot step beside it within 15 m is left out and counted. It is not built inside a building or in
+roads. One that would reach onto a way, a railway, a building's wall or another cross moves to the nearest free place. One that cannot step beside it within 15 m is left out and counted. It is not built inside a building or in
 water. A cross or shrine drawn as a `building` belongs to the [buildings](buildings.md), not here.
 
 ## How big, and which way it faces
@@ -56,8 +58,9 @@ a level place under a cross comes with the rocks.
 ## The models, and what happens without them
 
 A summit cross is the game's `Cemetery_SmallCross`, scaled to the size the map asks for; a wayside cross is one of the
-three `Misc_Calvary` models, at their own size. Náves looks them up in the DayZ Server install, in any letter case. If a
-model is not there, the crosses that need it are not built and the build says so once, naming the model. A game update
+three `Misc_Calvary` models, at their own size. Náves looks them up in the DayZ install, in any letter case. Without the
+straight cross no summit cross is built; the wayside crosses and shrines need all three calvaries, so that none of them is
+built when one is missing. The build says so once, naming the models, and your edits that need such a model wait. A game update
 that changed the size of one of them is an error, as it is for the rocks: the build stands them on the ground by the
 numbers it measured.
 
@@ -73,4 +76,5 @@ and `stones`. A map without a cross has no section, as a build without the stage
 
 Every cross has an id of its own (`cross/node/1234/0`), so that it is moved, turned, replaced, deleted and reset in the
 editor like the other objects the build places, and its edits are kept in `edits/objects.toml`. The stones at the foot of
-a cross are slots of the cross's id.
+a cross are slots of the cross's id. A cross you moved or replaced stays when OpenStreetMap no longer has it, and the build
+names it; a moved summit cross is then 2 m tall.

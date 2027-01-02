@@ -26,6 +26,9 @@ const STONE_TRIES: u32 = 8;
 const STONE_SCALES: (f64, f64) = (0.4, 0.8);
 /// The least and the greatest distance of a stone from its cross, in metres.
 const STONE_AWAY_M: (f64, f64) = (0.8, 2.5);
+/// A cross and a stone at its foot keep this far off what they must not reach into, in metres: the edge of an area has no
+/// width, and an outline across it would have a distance of 0.
+const TOUCH_M: f64 = 0.05;
 /// How often a way is looked for around a wayside cross that its road does not fit, in metres beside it.
 const WAY_HALF_M: f64 = 30.0;
 
@@ -43,6 +46,38 @@ fn keep(kind: KeepKind) -> Option<f64> {
         KeepKind::Path => Some(0.0),
         _ => None,
     }
+}
+
+/// What a summit's cross keeps off: what [`keep`] says, and the crosses that stand already.
+fn keep_cross(kind: KeepKind) -> Option<f64> {
+    if kind == KeepKind::Cross {
+        Some(KEEP_M)
+    } else {
+        keep(kind)
+    }
+}
+
+/// What the stones at the foot of a cross keep off: what [`keep`] says, and the crosses themselves.
+fn keep_stone(kind: KeepKind) -> Option<f64> {
+    if kind == KeepKind::Cross {
+        Some(TOUCH_M)
+    } else {
+        keep(kind)
+    }
+}
+
+/// What a wayside cross does not reach into.
+fn keep_wayside(kind: KeepKind) -> Option<f64> {
+    matches!(
+        kind,
+        KeepKind::Road
+            | KeepKind::Path
+            | KeepKind::RailBed
+            | KeepKind::Building
+            | KeepKind::WaterBank
+            | KeepKind::Cross
+    )
+    .then_some(TOUCH_M)
 }
 
 /// The highest free place of the built terrain within [`SEARCH_REAL_M`] real metres of `from`, and none where every
@@ -115,7 +150,7 @@ pub(super) fn free_place(
             (at.0 + half, at.1 + half),
             (at.0 - half, at.1 + half),
         ];
-        (grid.on_map(at) && !grid.blocked_by(&outline, keep)).then_some(at)
+        (grid.on_map(at) && !grid.blocked_by(&outline, keep_cross)).then_some(at)
     })
 }
 
@@ -150,14 +185,16 @@ pub(super) struct WaysidePlace {
     pub yaw: f64,
 }
 
-/// The place of a wayside cross: where it is mapped, or [`BESIDE_M`] metres beside the edge of the road or path it
-/// stands on, at most [`AWAY_M`] metres from the mapped place. `None` where it may not stand: too far beside the
-/// road, or in a building or in water.
+/// The place of a wayside cross of the box `model`: where it is mapped; [`BESIDE_M`] metres beside the edge of the road
+/// or path it stands on; or the nearest free place, where the model would reach onto another way, a rail bed, a
+/// building, water or another cross. At most [`AWAY_M`] metres from the mapped place. `None` where there is no such
+/// place, and where it is mapped in a building or in water.
 #[must_use]
 pub(super) fn wayside(
     input: &CrossInput<'_>,
     grid: &KeepGrid,
     from: Point,
+    model: &ModelBox,
 ) -> Option<WaysidePlace> {
     let horizontal = input.project.scale.horizontal;
     let reach = AWAY_M * horizontal + WAY_HALF_M;
@@ -178,69 +215,63 @@ pub(super) fn wayside(
             best = Some((edge, away, foot, half, a, b));
         }
     }
-    let on_a_way = |kind: KeepKind| {
-        matches!(
-            kind,
-            KeepKind::Road
-                | KeepKind::Path
-                | KeepKind::RailBed
-                | KeepKind::Building
-                | KeepKind::WaterBank
-        )
-        .then_some(0.0)
+    let limit = AWAY_M * horizontal;
+    let free = |at: Point, yaw: f64| {
+        grid.on_map(at) && !grid.blocked_by(&model.outline(at, yaw, 1.0), keep_wayside)
     };
-    let (at, yaw) = match best {
-        Some((_, _, foot, half, a, b)) => {
-            let away = (foot.0 - from.0).hypot(foot.1 - from.1);
-            if away <= half {
-                // it stands on the way: beside its edge, and on the side it stands on
-                let side = if away > 1e-9 {
-                    ((from.0 - foot.0) / away, (from.1 - foot.1) / away)
-                } else {
-                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                    let length = dx.hypot(dy);
-                    if length > 0.0 {
-                        (-dy / length, dx / length)
-                    } else {
-                        (0.0, 1.0)
-                    }
-                };
-                // on its own side if that is free: another way or a railway may run there. At a fork neither side is
-                let beside_it = [1.0, -1.0].into_iter().find_map(|way| {
-                    let beside = way * (half + BESIDE_M);
-                    let put = (foot.0 + side.0 * beside, foot.1 + side.1 * beside);
-                    let near = (put.0 - from.0).hypot(put.1 - from.1) <= AWAY_M * horizontal;
-                    (near && !grid.blocked_at(put, on_a_way)).then_some(put)
-                });
-                let put = beside_it
-                    .or_else(|| free_between_ways(grid, from, AWAY_M * horizontal, &on_a_way))?;
-                (put, azimuth(put, foot))
+    let facing = |at: Point, foot: Option<Point>| foot.map_or(0.0, |foot| azimuth(at, foot));
+    let foot = best.map(|(_, _, foot, ..)| foot);
+    let on_its_way = best.filter(|&(_, away, _, half, ..)| away <= half);
+    let at = if let Some((_, away, foot, half, a, b)) = on_its_way {
+        // it stands on the way: beside its edge, and on the side it stands on
+        let side = if away > 1e-9 {
+            ((from.0 - foot.0) / away, (from.1 - foot.1) / away)
+        } else {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length = dx.hypot(dy);
+            if length > 0.0 {
+                (-dy / length, dx / length)
             } else {
-                (from, azimuth(from, foot))
+                (0.0, 1.0)
             }
+        };
+        // on its own side if that is free: another way or a railway may run there. At a fork neither side is
+        let beside_it = [1.0, -1.0].into_iter().find_map(|way| {
+            let beside = way * (half + BESIDE_M);
+            let put = (foot.0 + side.0 * beside, foot.1 + side.1 * beside);
+            let near = (put.0 - from.0).hypot(put.1 - from.1) <= limit;
+            (near && free(put, azimuth(put, foot))).then_some(put)
+        });
+        beside_it.or_else(|| free_between_ways(grid, from, limit))?
+    } else if free(from, facing(from, foot)) {
+        from
+    } else {
+        let closed = |kind: KeepKind| {
+            matches!(kind, KeepKind::Building | KeepKind::WaterBank).then_some(0.0)
+        };
+        if grid.blocked_at(from, closed) {
+            return None;
         }
-        None => (from, 0.0),
+        free_between_ways(grid, from, limit)?
     };
-    let closed =
-        |kind: KeepKind| matches!(kind, KeepKind::Building | KeepKind::WaterBank).then_some(0.0);
-    (!grid.blocked_at(at, closed)).then_some(WaysidePlace { at, yaw })
+    Some(WaysidePlace {
+        at,
+        yaw: facing(at, foot),
+    })
 }
 
 /// The place nearest to `from`, in steps of a metre and at most `reach` metres away, that is [`BESIDE_M`] off everything
-/// that `on_a_way` names. Of two as near the one further south, then west.
-fn free_between_ways(
-    grid: &KeepGrid,
-    from: Point,
-    reach: f64,
-    on_a_way: &dyn Fn(KeepKind) -> Option<f64>,
-) -> Option<Point> {
+/// that a wayside cross keeps off ([`keep_wayside`]), more than any of its models reaches. Of two as near the one further
+/// south, then west.
+fn free_between_ways(grid: &KeepGrid, from: Point, reach: f64) -> Option<Point> {
     let steps = || (-20_i32..=20).map(f64::from);
     steps()
         .flat_map(|north| steps().map(move |east| (east, north)))
         .filter(|&(east, north)| east.hypot(north) <= reach)
         .map(|(east, north)| (east.hypot(north), (from.0 + east, from.1 + north)))
         .filter(|&(_, at)| {
-            grid.on_map(at) && !grid.blocked_at(at, |kind| on_a_way(kind).map(|off| off + BESIDE_M))
+            grid.on_map(at)
+                && !grid.blocked_at(at, |kind| keep_wayside(kind).map(|off| off + BESIDE_M))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, at)| at)
@@ -271,7 +302,7 @@ pub(super) fn stones(
             let away = STONE_AWAY_M.0 + unit(&mut rng) * (STONE_AWAY_M.1 - STONE_AWAY_M.0);
             let put = (at.0 + away * turn.sin(), at.1 + away * turn.cos());
             let outline = model.shape.outline(put, yaw, scale);
-            (grid.on_map(put) && !grid.blocked_by(&outline, keep)).then(|| {
+            (grid.on_map(put) && !grid.blocked_by(&outline, keep_stone)).then(|| {
                 let seat = seat_upright(&model.shape, put, yaw, input.heightmap);
                 (put, seat)
             })

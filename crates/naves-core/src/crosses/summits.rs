@@ -112,12 +112,13 @@ struct Peak {
 }
 
 impl Peak {
-    /// `Some(true)` for `summit:cross=yes`, `Some(false)` for `no`, `None` for a value that says neither.
+    /// `Some(true)` for `summit:cross=yes`, `Some(false)` for `no`; a summit that says neither but is a
+    /// `man_made=cross` itself has one, and `None` for all others.
     fn cross_tag(tags: &BTreeMap<String, String>) -> Option<bool> {
         match tags.get("summit:cross").map(String::as_str) {
             Some("yes" | "true" | "1") => Some(true),
             Some("no" | "false" | "0") => Some(false),
-            _ => None,
+            _ => (tags.get("man_made").map(String::as_str) == Some("cross")).then_some(true),
         }
     }
 
@@ -127,11 +128,20 @@ impl Peak {
     }
 }
 
+/// A `man_made=cross` that is no summit itself.
+struct CrossPoint {
+    feature: String,
+    at: Point,
+    height: Option<String>,
+    /// What it is beside the road, if it also has a `historic` of ours: with no summit near it, it is that.
+    wayside: Option<WaysideKind>,
+}
+
 /// The tally of what the elements ask for, without a place.
 struct Wanted {
     peaks: Vec<Peak>,
-    /// The `man_made=cross`: their element, their place and their `height`.
-    points: Vec<(String, Point, Option<String>)>,
+    /// The `man_made=cross`.
+    points: Vec<CrossPoint>,
     /// The wayside crosses and shrines: their element, their place and what they are.
     wayside: Vec<(String, Point, WaysideKind)>,
 }
@@ -189,8 +199,12 @@ fn wanted(input: &CrossInput<'_>, data: &OsmData) -> Wanted {
             continue;
         }
         if tags.get("man_made").map(String::as_str) == Some("cross") {
-            out.points
-                .push((feature(node.id), at, tags.get("height").cloned()));
+            out.points.push(CrossPoint {
+                feature: feature(node.id),
+                at,
+                height: tags.get("height").cloned(),
+                wayside: wayside_kind(tags),
+            });
             continue;
         }
         if let Some(kind) = wayside_kind(tags) {
@@ -229,7 +243,10 @@ fn pointed(wanted: &Wanted, horizontal: f64) -> BTreeMap<usize, usize> {
             .iter()
             .enumerate()
             .filter(|(point, _)| !taken.contains(point))
-            .map(|(point, (_, at, _))| ((at.0 - peak.at.0).hypot(at.1 - peak.at.1), point))
+            .map(|(point, cross)| {
+                let away = (cross.at.0 - peak.at.0).hypot(cross.at.1 - peak.at.1);
+                (away, point)
+            })
             .filter(|&(away, _)| away <= reach)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         if let Some((_, point)) = near {
@@ -384,7 +401,7 @@ pub(super) fn plan(input: &CrossInput<'_>) -> Option<Plan> {
         let height = pointed
             .get(&index)
             .and_then(|point| wanted.points.get(*point))
-            .and_then(|(_, _, height)| height.clone())
+            .and_then(|cross| cross.height.clone())
             .or_else(|| peak.height.clone());
         plan.summit.push(Planned {
             feature: feature(peak.id),
@@ -395,23 +412,28 @@ pub(super) fn plan(input: &CrossInput<'_>) -> Option<Plan> {
             height,
         });
     }
-    // the cross points that belong to no summit stand at their own place
-    for (point, (element, at, height)) in wanted.points.iter().enumerate() {
+    // the cross points that belong to no summit stand at their own place, or beside their road
+    let mut wayside = wanted.wayside;
+    for (point, cross) in wanted.points.iter().enumerate() {
         if pointed.values().any(|p| *p == point) {
             continue;
         }
+        if let Some(kind) = cross.wayside {
+            wayside.push((cross.feature.clone(), cross.at, kind));
+            continue;
+        }
         plan.summit.push(Planned {
-            feature: element.clone(),
-            at: *at,
+            feature: cross.feature.clone(),
+            at: cross.at,
             shown: true,
             tall: false,
             own_place: true,
-            height: height.clone(),
+            height: cross.height.clone(),
         });
     }
     plan.summit.sort_by(|a, b| a.feature.cmp(&b.feature));
     let seed = input.project.vegetation.seed;
-    for (element, at, kind) in &wanted.wayside {
+    for (element, at, kind) in &wayside {
         plan.wayside.push(Wayside {
             feature: element.clone(),
             at: *at,

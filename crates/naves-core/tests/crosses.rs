@@ -1051,3 +1051,208 @@ fn the_same_input_gives_the_same_output() {
         SUMMIT_CROSS.height()
     );
 }
+
+// --- crosses beside other things -----------------------------------------------------------------------------------
+
+/// The corners of `object` on the ground, by the box of its model.
+fn corners(object: &PlacedObject) -> [(f64, f64); 4] {
+    let model = cross_model(&object.model).expect("a cross model");
+    (model.shape).outline((object.x, object.y), object.yaw, object.scale)
+}
+
+#[test]
+fn two_summits_that_share_a_top_do_not_share_a_place() {
+    let mut world = World::new();
+    world.cone(700.0, 0.2, (510.0, 500.0), FLAT);
+    for (id, east) in [(1, 500.0), (2, 520.0)] {
+        world.simple(
+            id,
+            (east, 500.0),
+            &[("natural", "peak"), ("summit:cross", "yes")],
+        );
+    }
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 2, "{:?}", built.report);
+    let apart = (crosses[0].x - crosses[1].x).hypot(crosses[0].y - crosses[1].y);
+    assert!(apart >= 4.0, "{apart} m apart");
+}
+
+#[test]
+fn a_wayside_cross_does_not_reach_onto_a_railway() {
+    let road = [(200.0, 500.0), (800.0, 500.0)];
+    // its middle is off both, but the railway's edge is 0.1 m from it, so that its plinth would stand on the bed
+    let mut world = World::new();
+    world.way(KeepKind::Road, &road, 3.0);
+    let rail = [(200.0, 507.0), (800.0, 507.0)];
+    world.way(KeepKind::RailBed, &rail, 2.4);
+    world.simple(1, (500.0, 501.0), &[("historic", "wayside_cross")]);
+    // and one that is mapped on the bed, beside the road
+    world.simple(2, (600.0, 506.0), &[("historic", "wayside_shrine")]);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 2, "{:?}", built.report);
+    for cross in crosses {
+        for corner in corners(cross) {
+            assert!(off_the_way(corner, &road, 3.0) > 0.0, "{cross:?}");
+            assert!(off_the_way(corner, &rail, 2.4) > 0.0, "{cross:?}");
+        }
+    }
+}
+
+#[test]
+fn a_wayside_cross_in_a_building_is_left_out_and_one_at_its_wall_steps_off_it() {
+    let mut world = World::new();
+    world.surroundings.kept.push(KeptShape {
+        kind: KeepKind::Building,
+        outline: Outline::Ring {
+            outer: vec![
+                (500.0, 500.0),
+                (520.0, 500.0),
+                (520.0, 520.0),
+                (500.0, 520.0),
+            ],
+            holes: Vec::new(),
+        },
+        trees_m: 0.0,
+        bushes_m: 0.0,
+        crown_air_m: None,
+        way: None,
+    });
+    world.simple(1, (510.0, 510.0), &[("historic", "wayside_cross")]);
+    world.simple(2, (499.8, 510.0), &[("historic", "wayside_shrine")]);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 1, "{:?}", built.objects.objects);
+    assert_eq!(built.report.left_out, 1);
+    assert!(
+        corners(crosses[0]).iter().all(|&(east, _)| east < 500.0),
+        "{:?}",
+        crosses[0]
+    );
+    // 1.5 m or more off the wall, in steps of a metre from its mapped place
+    assert!((497.5..=498.5).contains(&crosses[0].x), "{:?}", crosses[0]);
+}
+
+#[test]
+fn a_summit_that_is_a_cross_itself_has_one() {
+    let mut world = World::new();
+    world.simple(
+        1,
+        (300.0, 500.0),
+        &[("natural", "peak"), ("man_made", "cross")],
+    );
+    // and one that says no has none
+    world.simple(
+        2,
+        (700.0, 500.0),
+        &[
+            ("natural", "peak"),
+            ("man_made", "cross"),
+            ("summit:cross", "no"),
+        ],
+    );
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 1, "{:?}", built.report);
+    assert!(near(crosses[0].x, 300.0, 61.0));
+    assert_eq!(built.report.summit_shown, 1);
+}
+
+#[test]
+fn a_cross_that_is_also_a_wayside_cross_is_one_away_from_the_summits() {
+    let both = [("man_made", "cross"), ("historic", "wayside_cross")];
+    let mut world = World::new();
+    world.simple(1, (500.0, 500.0), &both);
+    let built = world.built();
+    assert_eq!(built.report.wayside_cross, 1, "{:?}", built.report);
+    assert_ne!(crosses_of(&built)[0].model, SUMMIT_CROSS.path);
+    // beside a summit it is the summit's
+    world.simple(2, (560.0, 500.0), &[("natural", "peak")]);
+    let built = world.built();
+    assert_eq!(crosses_of(&built).len(), 1, "{:?}", built.report);
+    assert_eq!(built.report.summit_shown, 1, "{:?}", built.report);
+}
+
+// --- the user's edits ----------------------------------------------------------------------------------------------
+
+/// An edit of the preset `preset` of the object of `feature`, which was a summit's cross at `at`.
+fn edit_at(preset: &str, feature: &str, at: (f64, f64), edit: Override) -> PinnedEdit {
+    PinnedEdit {
+        id: ObjectId {
+            preset: preset.to_owned(),
+            feature: feature.to_owned(),
+            slot: 0,
+        },
+        edit,
+        generated_model: SUMMIT_CROSS.path.to_owned(),
+        generated_at: at,
+        generated_yaw: 0.0,
+    }
+}
+
+#[test]
+fn an_edit_of_another_preset_takes_no_cross() {
+    let mut world = World::new();
+    world.simple(
+        1,
+        (500.0, 500.0),
+        &[("natural", "peak"), ("summit:cross", "yes")],
+    );
+    let cross = crosses_of(&world.built())[0].clone();
+    let other = edit_at("tree", "node/9", (cross.x, cross.y), Override::Deleted);
+    let built = world.built_with(&[other]);
+    assert_eq!(crosses_of(&built).len(), 1);
+    assert_eq!(built.edited.orphans, []);
+}
+
+#[test]
+fn moved_crosses_that_lost_their_summit_keep_their_ids_and_stand_two_metres_tall() {
+    let world = World::new();
+    let to = Override::Moved {
+        x: 600.0,
+        y: 600.0,
+        yaw: 0.0,
+    };
+    // both moved to one place, and a deletion between them that leaves nothing
+    let edits = [
+        edit_at("cross", "node/1", (300.0, 300.0), to.clone()),
+        edit_at("cross", "node/2", (400.0, 300.0), Override::Deleted),
+        edit_at("cross", "node/3", (500.0, 300.0), to),
+    ];
+    let built = world.built_with(&edits);
+    let crosses = crosses_of(&built);
+    let features: Vec<&str> = crosses
+        .iter()
+        .filter_map(|c| c.id.as_ref().map(|id| id.feature.as_str()))
+        .collect();
+    assert_eq!(features, ["node/1", "node/3"]);
+    for cross in crosses {
+        assert!(near(height_of(cross), 2.0, 1e-9), "{}", height_of(cross));
+    }
+}
+
+#[test]
+fn plants_keep_off_the_whole_model_the_user_put_in_the_place_of_a_cross() {
+    let mut world = World::new();
+    world.simple(
+        1,
+        (500.0, 500.0),
+        &[("natural", "peak"), ("summit:cross", "yes")],
+    );
+    let cross = crosses_of(&world.built())[0].clone();
+    let shack = "dz\\structures\\residential\\misc\\misc_feedshack.p3d";
+    let built = world.built_with(&[edit_at(
+        "cross",
+        "node/1",
+        (cross.x, cross.y),
+        Override::Replaced {
+            model: shack.to_owned(),
+        },
+    )]);
+    // it reaches 5.4 m to the west of its zero
+    let grid = KeepGrid::new(MAP, &built.kept);
+    let kept = |at| grid.blocked_at(at, |kind| (kind == KeepKind::Cross).then_some(3.0));
+    assert!(kept((cross.x - 7.0, cross.y)));
+    assert!(!kept((cross.x - 9.0, cross.y)));
+}

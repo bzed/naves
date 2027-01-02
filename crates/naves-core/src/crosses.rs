@@ -7,8 +7,8 @@
 //! # Which summits get a cross
 //!
 //! A summit (`natural=peak`) gets one when OpenStreetMap says so (`summit:cross=yes`) or when a `man_made=cross` is
-//! mapped within [`CROSS_POINT_REAL_M`] real metres of it: that point *is* the summit's cross, so there is one cross
-//! and not two. `summit:cross=no` says there is none.
+//! mapped within [`CROSS_POINT_REAL_M`] real metres of it, or on the summit itself: that point *is* the summit's cross,
+//! so there is one cross and not two. `summit:cross=no` says there is none.
 //!
 //! A summit that says nothing gets one only where crosses are common in the data of this map: at least
 //! [`COMMON_LEAST`] summits have one (by tag or by a point), and they are at least [`COMMON_SHARE`] of the named
@@ -25,7 +25,8 @@
 //!
 //! A wayside cross or shrine (`historic=wayside_cross`, `historic=wayside_shrine`) stands where it is mapped; one
 //! that stands on a road or a path moves [`BESIDE_M`] metres beside its edge, at most [`AWAY_M`] metres from the
-//! mapped place, and faces it. One drawn as a building is the buildings' stage's.
+//! mapped place, and faces it; one that reaches onto a way, a rail bed, a building or another cross moves to the
+//! nearest free place. One drawn as a building is the buildings' stage's.
 //!
 //! # How big
 //!
@@ -47,10 +48,12 @@ mod report;
 mod size;
 mod summits;
 
+use crate::forestry::models::forest_model;
 use crate::heightmap::{Heightmap, MapGeo};
 use crate::keep::KeepGrid;
 use crate::objects::{Leaning, PinnedEdit, PlacedObject, Tilt};
 use crate::project::Project;
+use crate::rocks::rock_model;
 use crate::seat::{ModelBox, Seat};
 use crate::surround::{KeepKind, KeptShape, Outline, Surroundings};
 
@@ -165,7 +168,7 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
     let Some(plan) = summits::plan(input) else {
         return CrossBuilt::default();
     };
-    let grid = KeepGrid::new(input.project.map_size_m(), &input.surroundings.kept);
+    let mut grid = KeepGrid::new(input.project.map_size_m(), &input.surroundings.kept);
     for cross in plan.summit.iter().filter(|_| input.models.summit) {
         let model = &SUMMIT_CROSS;
         let height_m = size::height_m(input, cross.height.as_deref(), &cross.feature, cross.tall);
@@ -177,6 +180,8 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
         };
         let yaw = place::facing(input, &grid, at, FACING_REAL_M);
         let zero_m = input.heightmap.sample_game(at.0, at.1) - SINK_SHARE * scale;
+        // the next cross keeps off this one
+        grid.add(KeepKind::Cross, ring_of(&model.shape, at, yaw, scale));
         objects.push((
             PlacedObject {
                 id: Some(cross.id(0)),
@@ -203,7 +208,7 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
     }
     for wayside in plan.wayside.iter().filter(|_| input.models.wayside) {
         let model = wayside.model;
-        let Some(found) = place::wayside(input, &grid, wayside.at) else {
+        let Some(found) = place::wayside(input, &grid, wayside.at, &model.shape) else {
             report.left_out += 1;
             continue;
         };
@@ -222,6 +227,10 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
                 tilt: Tilt::default(),
             },
         ));
+        grid.add(
+            KeepKind::Cross,
+            ring_of(&model.shape, found.at, found.yaw, 1.0),
+        );
         match wayside.kind {
             summits::WaysideKind::Cross => report.wayside_cross += 1,
             summits::WaysideKind::Shrine => report.wayside_shrine += 1,
@@ -238,22 +247,31 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
 }
 
 /// What plants and rocks keep off of `object` after the user's edits: a cross where it stands now, and whatever the user
-/// put in the place of one. `None` for the stones at the feet.
+/// put in the place of one, by the box of its own model where one of our tables has it. `None` for the stones at the
+/// feet.
 fn kept_of(object: &PlacedObject) -> Option<KeptShape> {
-    let model = cross_model(&object.model);
-    let is_one = model.is_some() || object.id.as_ref().is_some_and(|id| id.slot == 0);
-    let shape = model.unwrap_or(&SUMMIT_CROSS).shape;
+    let cross = cross_model(&object.model).map(|m| &m.shape);
+    let is_one = cross.is_some() || object.id.as_ref().is_some_and(|id| id.slot == 0);
+    let shape = cross
+        .or_else(|| forest_model(&object.model).map(|m| &m.shape))
+        .or_else(|| rock_model(&object.model).map(|m| &m.shape))
+        .unwrap_or(&SUMMIT_CROSS.shape);
     is_one.then(|| kept_shape(shape, (object.x, object.y), object.yaw, object.scale))
 }
 
+/// The ground outline of a model of `shape` at `at`, turned by `yaw` and scaled by `scale`.
+fn ring_of(shape: &ModelBox, at: (f64, f64), yaw: f64, scale: f64) -> Outline {
+    Outline::Ring {
+        outer: shape.outline(at, yaw, scale).to_vec(),
+        holes: Vec::new(),
+    }
+}
+
 /// What plants and rocks keep off a cross of `shape` at `at`, turned by `yaw` and scaled by `scale`.
-fn kept_shape(shape: ModelBox, at: (f64, f64), yaw: f64, scale: f64) -> KeptShape {
+fn kept_shape(shape: &ModelBox, at: (f64, f64), yaw: f64, scale: f64) -> KeptShape {
     KeptShape {
         kind: KeepKind::Cross,
-        outline: Outline::Ring {
-            outer: shape.outline(at, yaw, scale).to_vec(),
-            holes: Vec::new(),
-        },
+        outline: ring_of(shape, at, yaw, scale),
         trees_m: KEEP_OFF_M,
         bushes_m: KEEP_OFF_M,
         crown_air_m: None,

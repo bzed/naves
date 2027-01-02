@@ -2511,12 +2511,14 @@ fn check_models(
                 .filter_map(|o| rock_model(&o.model).map(|m| m.path)),
         )
         .chain(
-            // the crosses and the stones at their feet, which the build stands on the ground by their tables
-            generated
-                .crosses
-                .objects
-                .iter()
-                .filter_map(|o| cross_model(&o.model).map(|m| m.path)),
+            // the crosses and the stones at their feet, which the build stands on the ground by their tables (and what
+            // the user put in their place)
+            generated.crosses.objects.iter().filter_map(|o| {
+                cross_model(&o.model)
+                    .map(|m| m.path)
+                    .or_else(|| rock_model(&o.model).map(|m| m.path))
+                    .or_else(|| forest_model(&o.model).map(|m| m.path))
+            }),
         )
         .map(str::to_string)
         .collect();

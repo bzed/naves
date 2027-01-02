@@ -10,9 +10,9 @@
 //! The lines:
 //!
 //! - `REPORT <json>`: the `crosses` section of `build/report.json`.
-//! - `CROSS <id> <model> <x> <y> height_m <h> <shown|assumed|wayside|shrine>` for every cross of the map; a summit
-//!   cross is `shown` when OpenStreetMap gives it a `summit:cross` or a `man_made=cross` beside it.
-//! - `PEAK <id> <name>`, the name of the summit of a summit cross, and `NO_NAME` when it has none.
+//! - `CROSS <id> <kind> at <x>,<y> height_m <h> ground_m <z> tags <key=value,...>` for every cross of the map, without
+//!   the stones at its foot. The kind is `wayside_cross`, `shrine`, or `summit cross` with how it came to be: `by tag`,
+//!   `by point <m>` (a `man_made=cross` so far from the mapped summit) or `assumed`.
 //! - `WARNING <text>` for every warning of the build.
 //! - `TIME <name> calls <n> total <s> max <s>` for the stage, and `WALL <s>` for the whole generation.
 
@@ -64,15 +64,14 @@ fn main() {
         .filter_map(|n| frame.to_map(n.lat, n.lon).ok())
         .collect();
     let reach = naves_core::crosses::CROSS_POINT_REAL_M * project.scale.horizontal;
-    let tags_of = |id: &ObjectId| -> BTreeMap<String, String> {
-        let node: i64 = id
-            .feature
-            .rsplit('/')
-            .next()
+    let node_of = |id: &ObjectId| -> i64 {
+        (id.feature.rsplit('/').next())
             .and_then(|n| n.parse().ok())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
+    let tags_of = |id: &ObjectId| -> BTreeMap<String, String> {
         data.nodes
-            .get(&node)
+            .get(&node_of(id))
             .map(|n| n.tags.clone())
             .unwrap_or_default()
     };
@@ -85,6 +84,10 @@ fn main() {
         let Some(id) = object.id.as_ref() else {
             continue;
         };
+        // the stones at the foot of a cross have the slots from 1 on
+        if id.slot != 0 {
+            continue;
+        }
         let tags = tags_of(id);
         let listed: Vec<String> = tags.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let summit = object.model == naves_core::crosses::SUMMIT_CROSS.path;
@@ -96,12 +99,20 @@ fn main() {
                 Some("wayside_shrine") => "shrine".to_string(),
                 _ => "wayside_cross".to_string(),
             }
-        } else if tags.get("summit:cross").is_some_and(|v| v == "yes") {
+        } else if ["yes", "true", "1"]
+            .iter()
+            .any(|yes| tags.get("summit:cross").is_some_and(|v| v == yes))
+            || tags.get("man_made").is_some_and(|v| v == "cross")
+        {
             "summit cross, by tag".to_string()
         } else {
+            // from where the summit is mapped: the cross may stand elsewhere
+            let mapped = (data.nodes.get(&node_of(id)))
+                .and_then(|n| frame.to_map(n.lat, n.lon).ok())
+                .unwrap_or((object.x, object.y));
             let near = cross_points
                 .iter()
-                .map(|(x, y)| (x - object.x).hypot(y - object.y))
+                .map(|(x, y)| (x - mapped.0).hypot(y - mapped.1))
                 .fold(f64::INFINITY, f64::min);
             if near <= reach {
                 format!("summit cross, by point {near:.0} m")

@@ -140,7 +140,7 @@ use serde::Serialize;
 use crate::build::{BuildError, has_own_origin, preset_of};
 use crate::building_stage::{self, BuildingStage};
 use crate::catalog_read::{check_power_models, in_road_catalog_folder, road_catalog};
-use crate::cross_stage::{CrossStage, installed, mapped, missing};
+use crate::cross_stage::{CrossStage, installed, mapped, missing, needs_missing};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::rock_stage::{self, RockStage};
@@ -13175,12 +13175,17 @@ pub(crate) fn generate_in_pool(
     let mut rocks: Option<(EditedRocks, RockReport)> = None;
     // the crosses of the map: on the finished terrain, and before the plants and the rocks, which keep off them
     let mut crosses: Option<CrossBuilt> = None;
-    if cross_stage && let Some(data) = osm_data.as_deref().filter(|data| mapped(data)) {
+    // (a map that lost its last cross still has the ones the user moved)
+    if cross_stage
+        && let Some(data) =
+            (osm_data.as_deref()).filter(|data| mapped(data) || !cross_edits.is_empty())
+    {
         stop.check()?;
         // the stage keeps off what is on the map; with nothing built there it keeps off nothing
         let nothing = Surroundings::default();
-        // the models are the game's: without them no cross is built, and the build says so once
-        let found = installed(&tools.dayz_server);
+        // the models are the game's: without them no cross is built, and the build says so once. They are looked for
+        // where the build checks and takes them, in the client
+        let found = installed(&tools.binarize.dayz);
         let models = match found {
             Ok((models, listing)) => {
                 warnings.extend(listing);
@@ -13196,14 +13201,22 @@ pub(crate) fn generate_in_pool(
         if models != Models::ALL {
             let missing = missing(models);
             warnings.push(format!(
-                "no {} are built: the DayZ Server install does not have all of {} (set DAYZ_SERVER or \
-                 Settings, External tools)",
+                "no {} are built: the DayZ install does not have all of {} (set DAYZ or Settings, External tools)",
                 match (models.summit, models.wayside) {
                     (false, false) => "crosses",
                     (false, true) => "summit crosses",
                     _ => "wayside crosses and shrines",
                 },
                 missing.join(", ")
+            ));
+        }
+        // an edit that needs such a model stays in its file, or it would put the model into the world all the same
+        let (waiting, cross_edits): (Vec<_>, Vec<_>) =
+            (cross_edits.iter().cloned()).partition(|edit| needs_missing(edit, models));
+        if !waiting.is_empty() {
+            warnings.push(format!(
+                "{} edit(s) of crosses wait until their models are installed",
+                waiting.len()
             ));
         }
         let stage = CrossStage {

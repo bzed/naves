@@ -4,7 +4,7 @@
 //! The user's edits of crosses (issue #140): followed by place like the edits of the rocks
 //! ([`crate::rocks::apply_rock_edits`]). A moved or replaced cross is seated anew where it is.
 
-use super::{CROSS_PRESET, SINK_SHARE, cross_model};
+use super::{CROSS_PRESET, LEAST_M, SINK_SHARE, SUMMIT_CROSS, cross_model};
 use crate::heightmap::Heightmap;
 use crate::objects::{Leaning, ObjectId, OrphanedEdit, Override, PinnedEdit, PlacedObject, Tilt};
 use crate::rocks::rock_model;
@@ -78,7 +78,7 @@ fn edit_of<'a>(
     })
 }
 
-/// Applies `edits` to the crosses `objects` (each with the seat the stage gave it), on the finished terrain `hm`. A
+/// Applies the `edits` of the preset [`CROSS_PRESET`] to the crosses `objects` (each with the seat the stage gave it), on the finished terrain `hm`. A
 /// cross that an edit puts off the map, or at a number that is not finite, is not built, and the edit is reported
 /// under its own id.
 #[must_use]
@@ -87,11 +87,21 @@ pub fn apply_cross_edits(
     edits: &[PinnedEdit],
     hm: &Heightmap,
 ) -> EditedCrosses {
+    let edits: Vec<PinnedEdit> = (edits.iter().filter(|edit| is_cross(&edit.id)))
+        .cloned()
+        .collect();
+    let edits = edits.as_slice();
     let generated: Vec<PlacedObject> = objects.iter().map(|(object, _)| object.clone()).collect();
     let edited = edit_trees(&generated, edits);
     let extent_m = f64::from(hm.cell_m) * f64::from(hm.size);
     let on_map = |v: f64| (0.0..=extent_m).contains(&v);
-    let unmatched: Vec<ObjectId> = edited.orphans.iter().map(|o| o.id.clone()).collect();
+    // the edits that became an object of their own, in the order of those objects: a deletion becomes none
+    let mut unmatched = (edited.orphans.iter())
+        .filter_map(|orphan| edits.iter().rev().find(|edit| edit.id == orphan.id))
+        .filter(|edit| edit.edit != Override::Deleted)
+        .map(|edit| edit.id.clone())
+        .collect::<Vec<ObjectId>>()
+        .into_iter();
     let mut out = EditedCrosses {
         orphans: edited.orphans,
         applied: edited.applied,
@@ -105,6 +115,13 @@ pub fn apply_cross_edits(
             object.yaw = edit.generated_yaw;
         }
         let orphan = matches!(origin, TreeOrigin::Orphan);
+        if orphan {
+            // it keeps the id of its edit; the size of a summit's cross is not in the edit, so it is the least one
+            object.id = unmatched.next();
+            if cross_model(&object.model).is_some_and(|m| m.path == SUMMIT_CROSS.path) {
+                object.scale = LEAST_M / SUMMIT_CROSS.height();
+            }
+        }
         if !(on_map(object.x) && on_map(object.y) && object.yaw.is_finite()) {
             // an orphan is already listed
             if let Some(edit) = edit_of(&object, edits, &out.applied).filter(|_| !orphan) {
@@ -121,10 +138,6 @@ pub fn apply_cross_edits(
             TreeOrigin::Moved(_) | TreeOrigin::Replaced(_) | TreeOrigin::Orphan => None,
         }
         .unwrap_or_else(|| reseat(&object, hm));
-        // an object of its own takes the id of the edit that put it there
-        if object.id.is_none() && orphan {
-            object.id = edit_of(&object, edits, &unmatched).map(|edit| edit.id.clone());
-        }
         out.objects.objects.push(object);
         out.objects.zeros_m.push(narrow(seat.zero_m));
         out.objects.tilts.push(seat.tilt);

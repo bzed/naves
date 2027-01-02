@@ -59,8 +59,8 @@ fn margin(kind: KeepKind, model: ObjectKind) -> Option<f64> {
         | KeepKind::Aeroway
         | KeepKind::PowerPole
         | KeepKind::ForestObject
-        | KeepKind::Rock
-        | KeepKind::Cross => Some(MARGIN_M),
+        | KeepKind::Rock => Some(MARGIN_M),
+        KeepKind::Cross => Some(crate::crosses::KEEP_OFF_M),
         // wires in the air and views: only what is tall minds them; the lines are drawn without their width
         KeepKind::MinorPowerLine => tall.then(|| arm_reach_m(LineClass::Minor) + MARGIN_M),
         KeepKind::PowerLine => tall.then(|| arm_reach_m(LineClass::High) + MARGIN_M),

@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::{self, RichText};
 use naves_core::buildings::{BUILDING_PRESET, BuildingId};
-use naves_core::crosses::{CROSS_PRESET, SUMMIT_CROSS, cross_model};
+use naves_core::crosses::CROSS_PRESET;
 use naves_core::edits::objects::{
     BridgeReplacement, NewBridge, NewObjectEdit, ObjectAction, ObjectEdit,
 };
@@ -240,12 +240,9 @@ fn origin_of(id: &ObjectId, model: &str) -> String {
             "Placed as a stone".to_string()
         }
     } else if id.preset == CROSS_PRESET {
-        // the straight cross of a summit, scaled to it, or one of the calvaries of a wayside cross or shrine
-        if cross_model(model).is_some_and(|m| m.path == SUMMIT_CROSS.path) {
-            "Placed on a summit".to_string()
-        } else {
-            format!("From OpenStreetMap {}", id.feature)
-        }
+        // the summit, the cross or the shrine; the model does not tell which, as a cross point far from every summit
+        // has the model of the summits too
+        format!("From OpenStreetMap {}", id.feature)
     } else if id.preset == FOREST_PRESET {
         // a random object is named by kind and tile, as `beetle_trap:1:2`; a mapped one by its element
         if id.feature.contains(':') {
