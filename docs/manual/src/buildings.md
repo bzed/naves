@@ -34,28 +34,40 @@ decides whether it is built:
 
 | The building | What you get |
 |---|---|
-| a railway station | nothing yet: its ground is kept free for the railway work |
+| a railway station, also one out of use | the game's big or small station, by its size |
 | a ruin that was no castle (`historic=ruins` or `ruins=yes`) | nothing: it gets no model on purpose |
 | a castle or a palace | the game's castle models, or town houses for a palace (below) |
 
 ## Which model a building gets
 
 **What OpenStreetMap says it is** decides first: `building=church` is a church, `amenity=school` a school,
-`building=garage` a garage. Where its own tags say nothing, what is inside it (`shop`, `office`, `tourism`), then the
+`building=garage` a garage. A tag that names one special thing — a hut for hikers, a railway station, a place of worship —
+counts before one that says only the shape (`yes`, `house`, `detached`) or what else goes on there (a restaurant, a shop). Where its own tags say nothing, what is inside it (`shop`, `office`, `tourism`), then the
 land use around it (`farmyard`, `industrial`, `retail`, `residential`), then its group and its size: on a farm the
 largest building whose tags do not decide becomes the farmhouse and the others a shed, a workshop or a barn; alone it is
-a hut under 40 m², a house up to 250 m², a barn above.
+a hut under 40 m² and a house above, but a barn from 250 m² where farmland or a farmyard is within 100 m in
+reality. A home for the old, a day nursery or another social building is a large house of its place.
+
+**Then what the model is made for and where it may stand.** Some models are made for one thing: a radio station, a petrol
+station, a fire or police station, a hospital, a quarry, a mine, a cement or coal plant, a power station, a railway
+station. They stand only for a building that is that, by its own tags, by something inside it or by the area around it,
+and never because their size happens to fit. The cabins of a holiday camp stand only in the forest and in the mountains,
+where fewer than four other buildings are within 130 m, and on a camp site; in a village or a town a small hut becomes a
+shed or a small wooden house. A **hut for hikers** (`tourism=alpine_hut` or `wilderness_hut`) is such a cabin up to
+120 m² and a large wooden house above, never a town house, a shop or a shed. A building is *in the mountains* where the
+ground within 500 m in reality rises or falls by 150 m or more.
 
 **Then the size**: a model fits when its longer and its shorter side are 0.7 to 1.25 times those of the real building.
 Among the models that fit, the size counts most; the storeys that `building:levels` says, a house that can be entered,
 loot in the mission's `mapgroupproto.xml` and a style that suits a farm or a single house count as well. A **landmark** (a church, a chapel, a castle,
 a school, a hospital, a town hall, a fire station, a hotel, a supermarket, a department store, a mall, a police station, a
 clinic, a pharmacy, a petrol station, a library, a theatre, a cinema, a museum, a named mountain hut) takes the best model
-of its category whatever its size. A hotel counts as one only where it stands alone or on a farm: in a village or a town
+of its category whatever its size, one made for what it is (a police station) before others; a railway station takes the
+size that is nearer. A hotel counts as one only where it stands alone or on a farm: in a village or a town
 it is one more house that may go where the points of interest need the room, unless something else makes it a landmark
 too (`historic`, a supermarket inside it). Only a school and a clinic do
 not take a model of any size: theirs covers at most twice the ground of the real building. Where the install has none
-that small, they take one of a category near them (a school an office building), so that a small school does not use up
+that small, they take one of a category near them or a large house (a school an office building), so that a small school does not use up
 the room of the houses around it; where that has none either, the best of their own. A landmark is a building that should stay: it is placed before the others of its
 group and it may cross any road, where an ordinary building crosses none but a small one. Where nothing fits, the nearest size of the category is taken. A category the install has no
 model of takes those of a category near it (a school those of an office building). Where the model finds no place, smaller
@@ -184,7 +196,7 @@ The build reports every building that does not stand, with its reason:
 |---|---|
 | `no_room` | there was no free place within its reach: the roads, the water, a lot or the other buildings leave none, or only one too far from the road it stands at |
 | `no_height` | nowhere within its reach was ground that takes it (a steep bank, a cliff, the sea) |
-| `no_model` | the install has no model of what it is, nor of a category near it. A railway station and a ruin that was no castle are dropped this way on purpose |
+| `no_model` | the install has no model of what it is, nor of a category near it. A ruin that was no castle is dropped this way on purpose |
 | `density` | the density limit of its group left no place for it: a village or a town keeps about 15 % of its built-up ground covered |
 | `user_deleted` | you deleted it |
 

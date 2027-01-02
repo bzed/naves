@@ -11847,7 +11847,7 @@ pub(crate) fn generate_in_pool(
     if let Some(found) = prepared.as_ref() {
         stop.check()?;
         let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
-        let made = found.plan(project, cell_m);
+        let made = found.plan(project, &dem_map, cell_m);
         // what the plan changes on the roads joins the grey parts of the small streets of the same stretches
         read.changes.merge(&made.changes);
         // both stages' changes, from the features before the driveways are cut

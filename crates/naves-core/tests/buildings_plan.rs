@@ -19,7 +19,7 @@ use naves_core::buildings::network::{Extent, StreetClass, apply, street_classes}
 use naves_core::buildings::{
     BUILDING_PRESET, BuildingId, BuildingModel, BuildingPlan, Built, Category, DropReason, Foot,
     GAP_M, GROUP_M, Group, GroupKind, Landuse, ModelSet, PalaceSize, Part, PlanInput, Purpose,
-    ReadSites, Role, Shape, SideId, Site, SkippedSites, Standing, Style, UserSite, UserSites,
+    ReadSites, Role, SideId, Site, SkippedSites, Standing, Style, Suits, UserSite, UserSites,
     apart_m, built_up_m2, category, feet, groups, groups_at, neighbours, palace, plan, provisional,
     read_sites, roles, shorter, side_lengths, smaller, smaller_palace, stand_ins, touching,
     user_sites, vary, whole,
@@ -37,7 +37,7 @@ use proptest::prelude::*;
 #[path = "common/buildings.rs"]
 mod buildings;
 
-use buildings::{site, tags_of};
+use buildings::{model, site, tags_of};
 
 struct Map {
     project: Project,
@@ -1177,38 +1177,6 @@ fn what_an_outbuilding_holds_makes_no_landmark_of_it() {
     assert_eq!(roles_of(&map), expected);
 }
 
-/// A model of `width` by `depth` metres, one storey, anywhere at home, without loot and closed.
-fn model(path: &str, category: Category, width: f64, depth: f64) -> BuildingModel {
-    BuildingModel {
-        path: path.to_string(),
-        shape: Shape {
-            rect: Rect {
-                centre: (3.0, -2.0),
-                along: (0.0, 1.0),
-                half: (width / 2.0, depth / 2.0),
-            },
-            outline: Vec::new(),
-            height: 6.0,
-            depth: 0.0,
-            floor: None,
-            entrances: Vec::new(),
-            enterable: false,
-        },
-        category,
-        style: Style::Any,
-        weight: 1.0,
-        storeys: 1,
-        palace: None,
-        set: None,
-        places: Vec::new(),
-        climate: None,
-        purpose: None,
-        usage: Vec::new(),
-        loot: false,
-        archive: "a.pbo".to_string(),
-    }
-}
-
 fn plain(width: f64, depth: f64) -> Site {
     site(1, (0.0, 0.0), width, depth, HOUSE)
 }
@@ -1229,7 +1197,14 @@ fn path_of(model: Option<&BuildingModel>) -> Option<&str> {
 }
 
 fn chosen<'a>(site: &Site, at: Standing, set: &ModelSet<'a>) -> Option<&'a str> {
-    path_of(provisional(site, Category::House, at, set, 0))
+    path_of(provisional(
+        site,
+        Category::House,
+        at,
+        &Suits::default(),
+        set,
+        0,
+    ))
 }
 
 fn in_village(site: &Site) -> Category {
@@ -1413,7 +1388,7 @@ fn yes_in_a_village_is_a_house_and_above_250_m2_an_apartment_house() {
         assert_eq!(of(25.0), Category::House);
         assert_eq!(of(25.1), Category::Apartment);
     }
-    // alone in the country the large one is a barn and the tiny one a hut
+    // alone in the country the tiny one is a hut; the large one is a barn only by the fields (`buildings_fit.rs`)
     let of = |width| {
         category(
             &plain(width, 5.0),
@@ -1425,7 +1400,7 @@ fn yes_in_a_village_is_a_house_and_above_250_m2_an_apartment_house() {
     };
     assert_eq!(of(7.0), Category::Hut);
     assert_eq!(of(10.0), Category::House);
-    assert_eq!(of(51.0), Category::Barn);
+    assert_eq!(of(51.0), Category::Apartment);
     // an outbuilding is a shed
     let shed = category(
         &plain(6.0, 5.0),
@@ -1586,7 +1561,14 @@ fn storeys_entrances_loot_and_weight_count() {
         let models = [base.clone(), other];
         let set = ModelSet::new(&models);
         for seed in 0..8 {
-            let found = provisional(&house, Category::House, village(), &set, seed);
+            let found = provisional(
+                &house,
+                Category::House,
+                village(),
+                &Suits::default(),
+                &set,
+                seed,
+            );
             assert_eq!(path_of(found), Some("b"), "{tags:?} {seed}");
         }
     };
@@ -1614,6 +1596,7 @@ fn landmark_model<'a>(site: &Site, category: Category, set: &ModelSet<'a>) -> Op
         site,
         category,
         landmark_in(GroupKind::Town),
+        &Suits::default(),
         set,
         0,
     ))
@@ -1706,7 +1689,14 @@ fn a_city_model_goes_to_the_town_when_both_fit() {
     let house = plain(10.0, 8.0);
     for seed in 0..16 {
         let of = |group| {
-            let found = provisional(&house, Category::House, main_in(group), &set, seed);
+            let found = provisional(
+                &house,
+                Category::House,
+                main_in(group),
+                &Suits::default(),
+                &set,
+                seed,
+            );
             path_of(found).unwrap()
         };
         assert_eq!(of(GroupKind::Town), "city");
@@ -1724,7 +1714,14 @@ fn an_empty_category_uses_its_neighbour_and_then_none() {
     ];
     let set = ModelSet::new(&models);
     let of = |category| {
-        let found = provisional(&plain(10.0, 8.0), category, village(), &set, 0);
+        let found = provisional(
+            &plain(10.0, 8.0),
+            category,
+            village(),
+            &Suits::default(),
+            &set,
+            0,
+        );
         path_of(found)
     };
     assert_eq!(of(Category::Stable), Some("barn"));
@@ -1751,7 +1748,7 @@ fn special_is_never_chosen() {
     let set = ModelSet::new(&models);
     let house = plain(10.0, 8.0);
     for category in [Category::Special, Category::House, Category::Office] {
-        let found = provisional(&house, category, village(), &set, 0);
+        let found = provisional(&house, category, village(), &Suits::default(), &set, 0);
         assert_eq!(path_of(found), None, "{category:?}");
     }
     let larger = model("x", Category::Special, 20.0, 20.0);
@@ -1890,7 +1887,7 @@ fn first_choice<'a>(
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let found = provisional(s, Category::House, village(), set, seed);
+            let found = provisional(s, Category::House, village(), &Suits::default(), set, seed);
             (i, found.unwrap())
         })
         .collect()
@@ -1920,7 +1917,16 @@ fn neighbours_differ_when_a_similar_model_exists() {
     let set = ModelSet::new(&models);
     let chosen = first_choice(&sites, &set, 0);
     let standing = vec![village(); sites.len()];
-    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    let suits = vec![Suits::default(); sites.len()];
+    let varied = vary(
+        &chosen,
+        &sites,
+        &standing,
+        &suits,
+        &set,
+        0,
+        &mut |_, _, _| true,
+    );
     for window in paths(&varied).windows(4) {
         let mut seen = window.to_vec();
         seen.sort_unstable();
@@ -1951,7 +1957,16 @@ fn vary_keeps_the_size_within_10_percent() {
         .collect();
     let chosen: Vec<(usize, &BuildingModel)> = (0..4).map(|i| (i, &models[0])).collect();
     let standing = vec![village(); 4];
-    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    let suits = vec![Suits::default(); 4];
+    let varied = vary(
+        &chosen,
+        &sites,
+        &standing,
+        &suits,
+        &set,
+        0,
+        &mut |_, _, _| true,
+    );
     assert_eq!(paths(&varied), ["a", "near", "a", "a"]);
     // and only where it fits
     let mut asked = Vec::new();
@@ -1959,6 +1974,7 @@ fn vary_keeps_the_size_within_10_percent() {
         &chosen,
         &sites,
         &standing,
+        &suits,
         &set,
         0,
         &mut |i, now, instead| {
@@ -1993,11 +2009,28 @@ fn row_houses_and_landmarks_keep_their_model() {
         .collect();
     let chosen = [(0, &models[2]), (1, &models[2]), (2, &models[0])];
     let mut standing = vec![village(); 3];
-    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    let suits = vec![Suits::default(); 3];
+    let varied = vary(
+        &chosen,
+        &sites,
+        &standing,
+        &suits,
+        &set,
+        0,
+        &mut |_, _, _| true,
+    );
     assert_eq!(paths(&varied), ["r", "r", "a"]);
     let chosen = [(0, &models[0]), (1, &models[0])];
     standing[1].role = Role::Landmark;
-    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    let varied = vary(
+        &chosen,
+        &sites,
+        &standing,
+        &suits,
+        &set,
+        0,
+        &mut |_, _, _| true,
+    );
     assert_eq!(paths(&varied), ["a", "a"]);
 }
 
@@ -2005,13 +2038,22 @@ fn row_houses_and_landmarks_keep_their_model() {
 fn the_choice_does_not_depend_on_the_order() {
     let (mut models, sites) = alike();
     let standing = vec![village(); sites.len()];
+    let suits = vec![Suits::default(); sites.len()];
     let run = |models: &[BuildingModel], reverse: bool| {
         let set = ModelSet::new(models);
         let mut chosen = first_choice(&sites, &set, 7);
         if reverse {
             chosen.reverse();
         }
-        let varied = vary(&chosen, &sites, &standing, &set, 7, &mut |_, _, _| true);
+        let varied = vary(
+            &chosen,
+            &sites,
+            &standing,
+            &suits,
+            &set,
+            7,
+            &mut |_, _, _| true,
+        );
         let mut by_site: Vec<(usize, String)> = chosen
             .iter()
             .zip(varied)
@@ -2027,7 +2069,7 @@ fn the_choice_does_not_depend_on_the_order() {
 }
 
 #[test]
-fn a_station_gets_no_model_whatever_else_it_is() {
+fn a_station_is_one_whatever_else_it_is_and_gets_no_other_model() {
     let mut map = Map::new(0.5);
     let tags: &[&[(&str, &str)]] = &[
         &[("building", "yes"), ("railway", "station")],
@@ -2062,7 +2104,17 @@ fn a_station_gets_no_model_whatever_else_it_is() {
         };
         assert_eq!(role, Role::Landmark);
         assert_eq!(wanted, Category::Station, "{:?}", site.tags);
-        assert_eq!(path_of(provisional(site, wanted, standing, &set, 0)), None);
+        assert_eq!(
+            path_of(provisional(
+                site,
+                wanted,
+                standing,
+                &Suits::default(),
+                &set,
+                0
+            )),
+            None
+        );
     }
 }
 
@@ -2228,7 +2280,14 @@ fn a_ruin_without_a_castle_tag_gets_no_model() {
         for area in [50.0, 5000.0] {
             let got = of_area(tags, area);
             assert_eq!(got, Category::Special, "{tags:?} {area}");
-            let found = provisional(&plain(10.0, 10.0), got, village(), &set, 0);
+            let found = provisional(
+                &plain(10.0, 10.0),
+                got,
+                village(),
+                &Suits::default(),
+                &set,
+                0,
+            );
             assert_eq!(path_of(found), None);
         }
     }
@@ -2689,7 +2748,14 @@ fn without_the_models_a_palace_has_none() {
     // and a model of the category is not one by itself
     let tagged = [model("p", Category::Palace, 20.0, 10.0)];
     let set = ModelSet::new(&tagged);
-    let found = provisional(&site, Category::Palace, village(), &set, 0);
+    let found = provisional(
+        &site,
+        Category::Palace,
+        village(),
+        &Suits::default(),
+        &set,
+        0,
+    );
     assert_eq!(path_of(found), None);
     assert_eq!(palace(&site, &at_half_scale(), &set).len(), 0);
 }
@@ -2733,8 +2799,17 @@ fn variety_leaves_castles_and_palaces_alone() {
     let set = ModelSet::new(&models);
     let sites = [plain(10.0, 8.0), site(2, (20.0, 0.0), 10.0, 8.0, HOUSE)];
     let standing = [village(), village()];
+    let suits = [Suits::default(), Suits::default()];
     let chosen = [(0, &models[0]), (1, &models[0])];
-    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    let varied = vary(
+        &chosen,
+        &sites,
+        &standing,
+        &suits,
+        &set,
+        0,
+        &mut |_, _, _| true,
+    );
     assert_eq!(paths(&varied), ["a", "a"]);
 }
 
@@ -3632,6 +3707,7 @@ impl Town {
     /// The plan of the map.
     fn plan(&self) -> BuildingPlan<'_> {
         plan(&PlanInput {
+            terrain: None,
             sites: &self.read,
             graph: &self.graph,
             classes: &self.classes,

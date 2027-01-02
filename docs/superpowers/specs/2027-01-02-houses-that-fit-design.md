@@ -33,15 +33,18 @@ New tags per model: `set` (the look, below), `places` (any of `town`, `village`,
 building whose tags name that purpose, never to fill a gap).
 
 1. `camp_house_*`: forest, mountain, camp. A hut inside a village or town gets a shed or a small timber house. `slum_house*`
-   stay as sheds **(maintainer)**.
+   stay as sheds **(maintainer)**. Forest and mountain are only where a building is alone: in no village or town, and with
+   fewer than four others within 130 m on the map (100 m and what the placing moves them). The mountains are where the
+   ground within 500 m in reality rises or falls by 150 m, and around every hut for hikers.
 2. Purposes: `radio`, `fuel`, `fire`, `police`, `hospital`, `quarry`, `mine`, `cement`, `coal`, `power`, `station`. They
-   need the matching tag (`landuse=quarry`, `man_made=mineshaft|works`, `industrial=*`, `product=*`, `power=plant`, ...).
+   need the matching tag on the building, on something inside it or on the area around it (`landuse=quarry`, `man_made=mineshaft|works`, `industrial=*`, `product=*`, `power=plant`, ...).
 3. **A tag that names one special thing wins** over one that names a shape (`yes`, `detached`, `house`) or a side use
    (restaurant, shop): `tourism=alpine_hut|wilderness_hut`, `railway=station`, `historic=railway_station`, places of worship.
 4. Uses read in addition: `nursing_home`, `social_facility`, `childcare`, `historic=railway_station`. A large building of a
    social use without a model that fits is a large house of the place's set.
 5. Mountain huts: up to 120 m² `camp_house_*`, above a large timber house. Never a town house, shop or fuel station.
 6. Stations standing in OpenStreetMap as buildings get `rail_station_big` or `_small` by size (a building out of use too).
+   The two are the only models of the railway's folders in the catalogue, because our tags name them.
 7. **Storeys are a limit.** At most one more than `building:levels`; without it the median of the tagged buildings within
    200 m (three at least), else two in a village and three in a town. Height limits for halls without such tags: 8 m in a
    village, 12 m in a town.

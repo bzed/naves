@@ -29,7 +29,7 @@ use naves_core::osmcopy::sha256_hex_of;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub use filter::is_building;
+pub use filter::{is_building, may_be_named};
 pub use house::is_house;
 pub use tags::{Tag, Tags, parse_tags};
 
@@ -40,7 +40,7 @@ use crate::game_files::GameFiles;
 use crate::mission::{PROTO_PATH, parse_loot_usage};
 
 /// Bumped when the models are read or judged differently, so that caches are rebuilt.
-const EPOCH: u32 = 8;
+const EPOCH: u32 = 9;
 /// How many models are read at a time.
 const CHUNK: usize = 60;
 /// A building is at most this long and wide.
@@ -162,11 +162,15 @@ impl BuildingCatalog {
         let mut complete = listing.is_empty();
         warnings.extend(listing);
 
+        let by_tag = (tags.models.keys())
+            .filter(|path| may_be_named(path) && files.get(path).is_some())
+            .cloned();
         let mut names: Vec<String> = files
             .lookup()
             .iter()
             .filter(|entry| is_building(&entry.path))
             .map(|entry| entry.path.to_ascii_lowercase())
+            .chain(by_tag)
             .collect();
         names.sort_unstable();
         if names.is_empty() {

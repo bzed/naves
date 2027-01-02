@@ -44,10 +44,12 @@ use super::place::Built;
 use super::read::{ReadSites, Site};
 use super::sides::{Foot, SideId, at_road, feet, feet_within, side_lengths};
 use super::stage::FOREIGN_SIDE_M;
+use super::suit::{Suits, SuitsInput, suits};
 use super::{BuildingId, BuildingModel, Category};
 use crate::catalog::same_model;
 use crate::features::Feature;
 use crate::flat::{Point, Rect};
+use crate::heightmap::Heightmap;
 use crate::lot::LotArea;
 use crate::project::{BuildingSettings, Scale};
 use crate::roadnet::{RoadGraph, Stretch};
@@ -85,6 +87,8 @@ pub struct PlanInput<'a> {
     pub scale: &'a Scale,
     /// The side of a terrain cell, in map metres.
     pub cell_m: f64,
+    /// The ground as the terrain data has it, before anything is built on it: what tells the mountains.
+    pub terrain: Option<&'a Heightmap>,
 }
 
 /// One building that is chosen, and what it is built as.
@@ -399,6 +403,12 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             role: roles.get(i).copied().unwrap_or(Role::Main),
         })
         .collect();
+    let suits = suits(&SuitsInput {
+        sites,
+        standing: &standing,
+        scale: input.scale,
+        terrain: input.terrain,
+    });
     let set = ModelSet::new(input.models);
     let mut chosen: Vec<Option<Chosen<'a>>> = vec![None; sites.len()];
     let mut dropped: Vec<(BuildingId, DropReason)> = Vec::new();
@@ -471,6 +481,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
                     group: kind,
                     role: Role::Main,
                 }),
+                suits.get(i).unwrap_or(&Suits::default()),
                 &set,
                 input.settings.seed,
             )
@@ -811,6 +822,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         &picked,
         sites,
         &standing,
+        &suits,
         &set,
         input.settings.seed,
         &mut |site, _, other| {

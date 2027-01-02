@@ -98,8 +98,13 @@ use rstar::RTree;
 use rstar::primitives::GeomWithData;
 
 use super::group::OUTBUILDING_KINDS;
+use super::look::named_by;
 use super::read::{Tags, boxed, envelope};
-use super::{BuildingModel, Category, Group, GroupKind, Landuse, PalaceSize, Role, Site, Style};
+use super::suit::{Suits, is_of_a_works};
+use super::{
+    BuildingModel, Category, Group, GroupKind, HouseSet, Landuse, PalaceSize, Purpose, Role, Site,
+    Style, purposes,
+};
 use crate::fill::rng::hash_of;
 use crate::flat::{Rect, push};
 use crate::project::Scale;
@@ -139,6 +144,8 @@ const INDUSTRIAL_M2: f64 = 250.0;
 const SMALL_M2: f64 = 40.0;
 /// A house larger than this is an apartment house, or alone a barn.
 const HOUSE_M2: f64 = 250.0;
+/// A hut for hikers above this is a house.
+const HUT_M2: f64 = 120.0;
 /// A palace from this size is a row of big models, else one small one.
 const BIG_PALACE_M2: f64 = 1500.0;
 /// The fewest and the most parts of a row.
@@ -224,7 +231,10 @@ fn of_building(value: &str) -> Option<Says> {
         "terrace" => C::RowHouse,
         "apartments" | "dormitory" => C::Apartment,
         "house" | "semidetached_house" => return Some(Says::House),
-        "residential" => return Some(Says::Home),
+        // a home for the old or the sick is a large house of its place
+        "residential" | "nursing_home" | "social_facility" | "childcare" => {
+            return Some(Says::Home);
+        }
         "farm_auxiliary" | "cowshed" => return Some(Says::Farm),
         _ => return None,
     }))
@@ -238,6 +248,7 @@ fn of_use(key: &str, value: &str) -> Option<Says> {
         ("amenity", "place_of_worship") => return Some(Says::Worship),
         ("amenity", "monastery") | ("historic", "church" | "monastery") => C::Church,
         ("historic", "chapel" | "wayside_chapel" | "wayside_shrine") => C::Chapel,
+        ("amenity", "nursing_home" | "social_facility" | "childcare") => return Some(Says::Home),
         ("amenity", "school" | "kindergarten" | "college" | "university") => C::School,
         ("amenity", "hospital" | "clinic") => C::Hospital,
         ("amenity", "fire_station") => C::FireStation,
@@ -280,10 +291,58 @@ pub(super) fn has_castle_tag(tags: &Tags) -> bool {
         || castle_type(tags).is_some()
 }
 
-fn is_station(tags: &Tags) -> bool {
+/// Whether the building is a railway station, in use or not.
+pub(super) fn is_station(tags: &Tags) -> bool {
+    named_by(tags).contains(&Purpose::Station)
+}
+
+/// Whether the building is a hut for hikers, by its tags or by those of what is inside it.
+pub(super) fn is_mountain_hut(site: &Site) -> bool {
+    std::iter::once(&site.tags)
+        .chain(&site.inside)
+        .any(is_hikers_hut)
+}
+
+fn is_hikers_hut(tags: &Tags) -> bool {
+    matches!(
+        tags.get("tourism").map(String::as_str),
+        Some("alpine_hut" | "wilderness_hut")
+    )
+}
+
+/// The one special thing the tags of a building name, where its `building` says only what shape it has or what else
+/// goes on there: it counts before that. A `building` that names another thing, a school or a barn, stays what it is.
+fn special_thing(tags: &Tags) -> Option<Says> {
     let value = |key: &str| tags.get(key).map(String::as_str);
-    matches!(value("railway"), Some("station" | "halt"))
-        || matches!(value("building"), Some("train_station" | "station"))
+    if is_station(tags) {
+        return Some(Says::Is(Category::Station));
+    }
+    let a_shape = matches!(
+        value("building"),
+        None | Some(
+            "yes"
+                | "house"
+                | "detached"
+                | "semidetached_house"
+                | "residential"
+                | "bungalow"
+                | "villa"
+                | "farm"
+                | "farmhouse"
+                | "hut"
+                | "cabin"
+                | "public"
+                | "civic"
+        )
+    );
+    let a_side_use = matches!(
+        value("building"),
+        Some("hotel" | "commercial" | "retail" | "apartments")
+    );
+    if is_hikers_hut(tags) && (a_shape || a_side_use) {
+        return Some(Says::Is(Category::Hut));
+    }
+    (a_shape && value("amenity") == Some("place_of_worship")).then_some(Says::Worship)
 }
 
 /// Whether the building's own `building` tag makes it a shed, a garage or a farm building.
@@ -338,12 +397,9 @@ pub(super) fn castle_or_palace(tags: &Tags) -> Option<Category> {
 
 fn own(tags: &Tags) -> Option<Says> {
     let value = |key: &str| tags.get(key).map(String::as_str);
-    if matches!(value("railway"), Some("station" | "halt")) {
-        return Some(Says::Is(Category::Station));
-    }
     let building = value("building");
-    building
-        .and_then(of_building)
+    special_thing(tags)
+        .or_else(|| building.and_then(of_building))
         .or_else(|| {
             [
                 "amenity", "shop", "tourism", "office", "craft", "historic", "man_made",
@@ -377,6 +433,9 @@ fn inside(site: &Site) -> Option<Says> {
                 of_use(key, value)
             })
     };
+    if site.inside.iter().any(is_hikers_hut) {
+        return Some(Says::Is(Category::Hut));
+    }
     [true, false]
         .iter()
         .find_map(|&main| site.inside.iter().find_map(|tags| uses(tags, main)))
@@ -468,6 +527,17 @@ pub fn category(
             if farm {
                 return on_farm(farm_size(area));
             }
+            let purposes = purposes(site);
+            if purposes.contains(&Purpose::Fuel) {
+                return Category::Shop;
+            }
+            if is_of_a_works(&purposes) {
+                return if area < FARM_SHED_M2 {
+                    Category::Shed
+                } else {
+                    Category::Industrial
+                };
+            }
             match site.around {
                 Some(Landuse::Industrial) if area < FARM_SHED_M2 => Category::Shed,
                 Some(Landuse::Industrial) if area < INDUSTRIAL_M2 => Category::Workshop,
@@ -476,7 +546,9 @@ pub fn category(
                 Some(Landuse::Commercial) => Category::Office,
                 Some(Landuse::Retail) => Category::Shop,
                 None if group == GroupKind::Single && area < SMALL_M2 => Category::Hut,
-                None if group == GroupKind::Single && area > HOUSE_M2 => Category::Barn,
+                None if group == GroupKind::Single && area > HOUSE_M2 && site.setting.farmed => {
+                    Category::Barn
+                }
                 _ => home(),
             }
         }
@@ -550,13 +622,27 @@ impl<'a> ModelSet<'a> {
         self.models.get(&category).map_or(&[], Vec::as_slice)
     }
 
-    /// The models of the category, or of its first neighbour that has any.
-    fn or_neighbour(&self, category: Category) -> &[&'a BuildingModel] {
+    /// The models of the category that suit the building.
+    fn suiting(&self, category: Category, suits: &Suits) -> Vec<&'a BuildingModel> {
+        (self.of(category).iter().copied())
+            .filter(|model| suits.allows(model))
+            .collect()
+    }
+
+    /// The suiting models of the category, or of its first neighbour that has any.
+    fn or_neighbour(&self, category: Category, suits: &Suits) -> Vec<&'a BuildingModel> {
         std::iter::once(&category)
             .chain(neighbours(category))
-            .map(|&c| self.of(c))
+            .map(|&c| self.suiting(c, suits))
             .find(|list| !list.is_empty())
             .unwrap_or_default()
+    }
+
+    /// The suiting houses of every size, from the cottage to the block of flats.
+    fn houses(&self, suits: &Suits) -> Vec<&'a BuildingModel> {
+        let mut houses = self.suiting(Category::House, suits);
+        houses.extend(self.suiting(Category::Apartment, suits));
+        houses
     }
 }
 
@@ -637,64 +723,109 @@ fn take_best<'a>(
     Some(models.remove(at))
 }
 
-/// The model of `site` by rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: neither the category
-/// nor a neighbour of it has a model, or the category is [`Category::Palace`], which is no single model: ask
-/// [`palace`] for its parts.
+/// The model of `site` by rules 1 to 4 and 6 of 6.5, looking only at the site itself and at what `suits` it. None:
+/// neither the category nor a neighbour of it has a model, or the category is [`Category::Palace`], which is no single
+/// model: ask [`palace`] for its parts.
 #[must_use]
 pub fn provisional<'a>(
     site: &Site,
     category: Category,
     standing: Standing,
+    suits: &Suits,
     set: &ModelSet<'a>,
     seed: u64,
 ) -> Option<&'a BuildingModel> {
-    if category == Category::Palace {
-        return None;
-    }
-    let mut pool = if standing.role != Role::Landmark {
-        by_size(site, set.or_neighbour(category).to_vec())
-    } else if by_ground(category) {
-        match under_limit(site, category, set) {
-            Some(under) => by_size(site, under),
-            // nothing under the limit: the landmark is chosen as it always was
-            None => set.or_neighbour(category).to_vec(),
-        }
-    } else {
-        set.or_neighbour(category).to_vec()
-    };
+    let mut pool = pool(site, category, standing.role, suits, set);
     take_best(&mut pool, site, seed, |m| score(site, m, standing.group))
 }
 
-/// Whether a landmark of `category` is chosen by the ground it covers ([`LANDMARK_MOST`]) instead of taking the best
-/// model whatever its size: a school and a clinic, of which the game's models are far larger than the buildings of the
-/// map. A fire station or a church that is too big stays recognised for what it is.
-fn by_ground(category: Category) -> bool {
-    matches!(category, Category::School | Category::Hospital)
+/// The models of which [`provisional`] takes the best.
+fn pool<'a>(
+    site: &Site,
+    category: Category,
+    role: Role,
+    suits: &Suits,
+    set: &ModelSet<'a>,
+) -> Vec<&'a BuildingModel> {
+    match category {
+        Category::Palace => Vec::new(),
+        Category::Hut => by_size(site, huts(site, suits, set)),
+        // the game has a big and a small one
+        Category::Station => by_size(site, set.or_neighbour(category, suits)),
+        // the models of the game are far larger than the schools and clinics of the map
+        Category::School | Category::Hospital => match under_limit(site, category, suits, set) {
+            Some(under) => by_size(site, under),
+            // nothing under the limit: a landmark is chosen as it always was
+            None if role == Role::Landmark => set.or_neighbour(category, suits),
+            None => by_size(site, set.or_neighbour(category, suits)),
+        },
+        // a large house is one of the large houses, or a small block of flats
+        Category::Apartment | Category::Hotel => {
+            let own = set.suiting(category, suits);
+            let all = if category == Category::Hotel && !own.is_empty() {
+                own
+            } else {
+                set.houses(suits)
+            };
+            by_size(site, all)
+        }
+        _ => {
+            let mut all = set.or_neighbour(category, suits);
+            if role != Role::Landmark {
+                return by_size(site, all);
+            }
+            // what is made for the landmark shows best what it is
+            if all.iter().any(|m| m.purpose.is_some()) {
+                all.retain(|m| m.purpose.is_some());
+            }
+            all
+        }
+    }
 }
 
-/// The models of `category` or of its neighbours that cover at most [`LANDMARK_MOST`] times the real ground of `site`:
-/// those of the category itself first, else those of the first neighbour that has any. None when neither has one.
+/// The models for a hut: the huts that may stand there, else the sheds and the small wooden houses. A hut for hikers is
+/// no shed, and above [`HUT_M2`] it is a wooden house.
+fn huts<'a>(site: &Site, suits: &Suits, set: &ModelSet<'a>) -> Vec<&'a BuildingModel> {
+    let for_hikers = is_mountain_hut(site);
+    let huts = set.suiting(Category::Hut, suits);
+    let too_large = for_hikers && site.area_m2 > HUT_M2;
+    if !huts.is_empty() && !too_large {
+        return huts;
+    }
+    let houses = set.houses(suits);
+    let wooden: Vec<&'a BuildingModel> = (houses.iter().copied())
+        .filter(|m| m.set == Some(HouseSet::Timber))
+        .collect();
+    let mut found = if wooden.is_empty() { houses } else { wooden };
+    if !for_hikers {
+        found.extend(set.suiting(Category::Shed, suits));
+    }
+    if found.is_empty() {
+        return set.or_neighbour(Category::Hut, suits);
+    }
+    found
+}
+
+/// The suiting models of `category` that cover at most [`LANDMARK_MOST`] times the real ground of `site`, else those of
+/// its neighbours and of the houses. None when there is none.
 fn under_limit<'a>(
     site: &Site,
     category: Category,
+    suits: &Suits,
     set: &ModelSet<'a>,
 ) -> Option<Vec<&'a BuildingModel>> {
     let room = LANDMARK_MOST * site.area_m2;
-    let of = |category: Category| -> Vec<&'a BuildingModel> {
-        set.of(category)
-            .iter()
-            .copied()
-            .filter(|m| area(m) <= room)
-            .collect()
+    let under = |models: Vec<&'a BuildingModel>| -> Option<Vec<&'a BuildingModel>> {
+        let found: Vec<_> = models.into_iter().filter(|m| area(m) <= room).collect();
+        (!found.is_empty()).then_some(found)
     };
-    let own = of(category);
-    if !own.is_empty() {
-        return Some(own);
-    }
-    neighbours(category)
-        .iter()
-        .map(|&c| of(c))
-        .find(|l| !l.is_empty())
+    under(set.suiting(category, suits)).or_else(|| {
+        let mut others: Vec<&'a BuildingModel> = (neighbours(category).iter())
+            .flat_map(|&other| set.suiting(other, suits))
+            .collect();
+        others.extend(set.houses(suits));
+        under(others)
+    })
 }
 
 /// `pool` narrowed to the models that fit `site` if any does, else to those of the nearest size: the rule of an
@@ -720,12 +851,13 @@ fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
 /// Rule 5: goes through the chosen sites (index into `sites`, its model) in the order of their ids. A model that one
 /// of the three nearest sites done has is replaced by the best other one of its category that none of them has, is
 /// within 10 % of its length and width and `fits` (site, the model now, the one instead). Row houses, castles,
-/// palaces and landmarks keep theirs. `standing` is that of every site. Gives the models in the order of `chosen`.
+/// palaces and landmarks keep theirs. `standing` and `suits` are those of every site. Gives the models in the order of `chosen`.
 #[must_use]
 pub fn vary<'a>(
     chosen: &[(usize, &'a BuildingModel)],
     sites: &[Site],
     standing: &[Standing],
+    suits: &[Suits],
     set: &ModelSet<'a>,
     seed: u64,
     fits: &mut dyn FnMut(usize, &BuildingModel, &BuildingModel) -> bool,
@@ -740,7 +872,8 @@ pub fn vary<'a>(
     let mut done: RTree<GeomWithData<[f64; 2], usize>> = RTree::new();
     for (site, i, at) in order {
         let centre = [site.rect.centre.0, site.rect.centre.1];
-        if let (Some(&now), Some(&standing)) = (models.get(at), standing.get(i))
+        if let (Some(&now), Some(&standing), Some(suits)) =
+            (models.get(at), standing.get(i), suits.get(i))
             && standing.role != Role::Landmark
             && !matches!(
                 now.category,
@@ -755,9 +888,8 @@ pub fn vary<'a>(
                 .collect();
             if near.contains(&now.path.as_str()) {
                 let mut others: Vec<&'a BuildingModel> = set
-                    .of(now.category)
-                    .iter()
-                    .copied()
+                    .suiting(now.category, suits)
+                    .into_iter()
                     .filter(|m| !near.contains(&m.path.as_str()) && close(m, now))
                     .collect();
                 while let Some(other) =
@@ -775,6 +907,13 @@ pub fn vary<'a>(
         done.insert(GeomWithData::new(centre, at));
     }
     models
+}
+
+/// Whether `other` may stand where `first` was chosen to: what it is made for and the places it may stand in are no
+/// narrower than what is known of the building through `first`.
+fn stands_for(first: &BuildingModel, other: &BuildingModel) -> bool {
+    (other.purpose.is_none() || other.purpose == first.purpose)
+        && (other.places.is_empty() || other.places.iter().any(|p| first.places.contains(p)))
 }
 
 fn area(model: &BuildingModel) -> f64 {
@@ -797,7 +936,8 @@ fn next_below<'a>(
 /// ([`smaller_palace`]).
 #[must_use]
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel> {
-    next_below(than, set.of(than.category).iter().copied(), area)
+    let all = set.of(than.category).iter().copied();
+    next_below(than, all.filter(|m| stands_for(than, m)), area)
 }
 
 /// The next lower model of the category by height, for a site without a height: one that is larger than `than` on
@@ -809,7 +949,7 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
         let (l, w) = sides(&m.shape.rect);
         l <= long + TIE && w <= short + TIE
     };
-    let all = || set.of(than.category).iter().copied();
+    let all = || (set.of(than.category).iter().copied()).filter(|m| stands_for(than, m));
     let height = |m: &BuildingModel| m.shape.height;
     next_below(than, all().filter(no_larger), height).or_else(|| next_below(than, all(), height))
 }
@@ -818,7 +958,8 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
 /// category of `first` whose longer and shorter side are within [`MOST_OF_REAL`] and, unless it is a landmark,
 /// [`LEAST_OF_REAL`] of the sides of the real building `wall`, and whose outline has a smaller area than that of
 /// `first`. The largest area first, ties by path, so that the order of `set` counts for nothing. Height is of no
-/// account: what helps with room and ground is a smaller outline.
+/// account: what helps with room and ground is a smaller outline. A model made for one thing stands in only for another
+/// of the same, and one with places only for one that may stand in one of them.
 ///
 /// A model whose sides are both within 5 % of `first`, or of one already in the list, is left out: it would fail for
 /// the same reason. A `wall` without a size leaves the sides free.
@@ -836,7 +977,7 @@ pub fn stand_ins<'a>(
         .of(first.category)
         .iter()
         .copied()
-        .filter(|model| area(model) < largest)
+        .filter(|model| area(model) < largest && stands_for(first, model))
         .filter(|model| {
             let (long, short) = sides(&model.shape.rect);
             !sized || (within(long, real_long, landmark) && within(short, real_short, landmark))

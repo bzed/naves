@@ -147,10 +147,10 @@ use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
     DropReason, EarthReport, Fault, FindingsInput, GROUP_M, Ground, Group, GroupKind, HouseSet,
     MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, PlaceKind, Placed, PlacedBuilding,
-    PlanInput, Purpose, ReadSites, Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw,
-    built_up_m2, category, centre_at, check, check_built, findings, fits, footprint, groups,
-    groups_at, held_ground, name_of, pads_moved, place, plan, provisional, purposes, read_sites,
-    roles, shorter, smaller, stand_ins, touching, whole, zero_at,
+    PlanInput, Purpose, ReadSites, Role, Seat, Site, Space, Standing, Suits, SuitsInput, UserSites,
+    apart_m, best_yaw, built_up_m2, category, centre_at, check, check_built, findings, fits,
+    footprint, groups, groups_at, held_ground, name_of, pads_moved, place, plan, provisional,
+    purposes, read_sites, roles, shorter, smaller, stand_ins, suits, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -1094,9 +1094,11 @@ fn heights(dir: &Path) -> Result<()> {
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
     let user = UserSites::default();
     let plan = plan_of(&inputs, &project, catalog.models(), &user, cell_m);
+    let suits = suits_of(&inputs, &project, &found, &all_roles);
     let choices = choices(
         &plan,
         sites,
+        &suits,
         &found,
         &all_roles,
         &set,
@@ -1197,6 +1199,8 @@ struct Inputs {
     lots: Vec<LotArea>,
     classes: BTreeMap<i64, StreetClass>,
     read: ReadSites,
+    /// The ground of the terrain data, before anything is built on it.
+    terrain: Heightmap,
 }
 
 /// The roads and the buildings of `dir`, as [`plan`] reads them: the ways with the hand-made edits of `edits/ways.toml`,
@@ -1209,7 +1213,9 @@ fn inputs(dir: &Path, project: &Project, data: &OsmData, frame: &MapGeo) -> Resu
     small_streets(&mut features);
     let graph = build_graph(&features);
     let (lots, _) = areas(&land_from(data, window), frame);
+    let dem: Vec<_> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
     Ok(Inputs {
+        terrain: build_heightmap(project, &Dem::open(&dem)?)?,
         features,
         graph,
         lots,
@@ -1227,6 +1233,7 @@ fn plan_of<'a>(
     cell_m: f64,
 ) -> BuildingPlan<'a> {
     plan(&PlanInput {
+        terrain: Some(&inputs.terrain),
         sites: &inputs.read,
         graph: &inputs.graph,
         classes: &inputs.classes,
@@ -1237,6 +1244,30 @@ fn plan_of<'a>(
         settings: &project.buildings,
         scale: &project.scale,
         cell_m,
+    })
+}
+
+/// What suits every building of OpenStreetMap, as the plan sees it.
+fn suits_of(inputs: &Inputs, project: &Project, found: &[Group], roles: &[Role]) -> Vec<Suits> {
+    let sites = &inputs.read.sites;
+    let mut standing: Vec<Standing> = (0..sites.len())
+        .map(|i| Standing {
+            group: GroupKind::Single,
+            role: roles.get(i).copied().unwrap_or(Role::Main),
+        })
+        .collect();
+    for group in found {
+        for &i in &group.members {
+            if let Some(one) = standing.get_mut(i) {
+                one.group = group.kind;
+            }
+        }
+    }
+    suits(&SuitsInput {
+        sites,
+        standing: &standing,
+        scale: &project.scale,
+        terrain: Some(&inputs.terrain),
     })
 }
 
@@ -2074,6 +2105,7 @@ struct Choice<'a> {
 fn choices<'a>(
     plan: &'a BuildingPlan<'a>,
     sites: &[Site],
+    suits: &[Suits],
     found: &[Group],
     roles: &[Role],
     set: &ModelSet<'a>,
@@ -2087,6 +2119,7 @@ fn choices<'a>(
             }
         }
     }
+    let anything = Suits::default();
     sites
         .iter()
         .enumerate()
@@ -2113,10 +2146,11 @@ fn choices<'a>(
                 Some(Built::Palace(parts)) => (None, parts.clone()),
                 None => (None, Vec::new()),
             };
+            let suits = suits.get(i).unwrap_or(&anything);
             Choice {
                 wanted: Some(chosen.category),
                 standing,
-                first: provisional(site, chosen.category, standing, set, seed),
+                first: provisional(site, chosen.category, standing, suits, set, seed),
                 model,
                 parts,
             }
@@ -2175,9 +2209,11 @@ fn models(dir: &Path) -> Result<()> {
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
     let user = UserSites::default();
     let plan = plan_of(&inputs, &project, catalog.models(), &user, cell_m);
+    let suits = suits_of(&inputs, &project, &found, &all_roles);
     let choices = choices(
         &plan,
         sites,
+        &suits,
         &found,
         &all_roles,
         &set,
@@ -3892,6 +3928,8 @@ fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     let mut room_of: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut faults = 0_usize;
     let mut world_clock = Instant::now();
+    let suits = suits_of(&inputs, &project, &found, &all_roles);
+    let anything = Suits::default();
     for (i, site) in sites.iter().enumerate() {
         let kind = kind_of.get(i).copied().unwrap_or(GroupKind::Single);
         if !matches!(kind, GroupKind::Village | GroupKind::Town)
@@ -3934,7 +3972,8 @@ fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
             group: kind,
             role: Role::Main,
         };
-        let Some(model) = provisional(site, category_of, standing, &set, seed) else {
+        let suits = suits.get(i).unwrap_or(&anything);
+        let Some(model) = provisional(site, category_of, standing, suits, &set, seed) else {
             without_model += 1;
             continue;
         };

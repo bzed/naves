@@ -29,6 +29,7 @@ mod space;
 mod spread;
 mod stage;
 mod street;
+mod suit;
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,7 @@ pub use stage::{
     check_built, place,
 };
 pub use street::{HouseWish, SideHouse, place_side};
+pub use suit::{Suits, SuitsInput, suits};
 
 /// Whether a build places buildings. Off until the maintainer has seen the result in the game.
 pub const BUILDINGS_ENABLED: bool = false;

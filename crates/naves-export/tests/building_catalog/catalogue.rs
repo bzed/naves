@@ -14,7 +14,7 @@ use naves_core::buildings::{
     neighbours,
 };
 use naves_export::building_catalog::{
-    BuildingCatalog, BuildingCatalogError, is_building, is_house, parse_tags,
+    BuildingCatalog, BuildingCatalogError, is_building, is_house, may_be_named, parse_tags,
 };
 use naves_export::tools::Tools;
 use naves_formats::odol::synthetic::model_bytes_with_meshes;
@@ -556,6 +556,30 @@ fn hospitals_and_stores_with_stairs_are_buildings() {
 }
 
 #[test]
+fn a_model_among_the_things_of_the_railway_is_a_building_when_a_tag_names_it() {
+    let install = Install::new(&[("houses/house_a.p3d", model())]);
+    pbo_pack::pack(
+        &install.server(),
+        "addons/structures_rail.pbo",
+        r"DZ\structures\rail",
+        &[
+            ("houses/station.p3d", model()),
+            ("houses/other.p3d", model()),
+        ],
+    );
+    let tags = "[model.'dz\\structures\\rail\\houses\\station.p3d']\ncategory = \"station\"\n";
+    let catalog =
+        BuildingCatalog::open_with_tags(&install.server(), &install.cache(), tags).unwrap();
+    let paths: Vec<&str> = catalog.models().iter().map(|m| m.path.as_str()).collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(
+        paths.contains(&r"dz\structures\rail\houses\station.p3d"),
+        "{paths:?}"
+    );
+    assert_eq!(catalog.warnings(), Vec::<String>::new());
+}
+
+#[test]
 fn houses_of_every_map_and_of_mods_are_told_by_their_path() {
     for path in [
         r"DZ\structures\residential\houses\house_1w01.p3d",
@@ -599,12 +623,15 @@ fn houses_of_every_map_and_of_mods_are_told_by_their_path() {
 fn the_shipped_tag_file_parses() {
     let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
     assert!(!tags.models.is_empty());
-    assert!(tags.models.keys().all(|path| is_building(path)), "{tags:?}");
+    for path in tags.models.keys() {
+        assert!(is_building(path) || may_be_named(path), "{path}");
+    }
 }
 
-/// Every category a building can get a model of: all but stations, which are not built, `special` and palaces, which
+/// Every category a building can get a model of: all but `special` and palaces, which
 /// are made of models of other categories. Each needs models of its own or of one of its [`neighbours`].
-const CHOSEN: [Category; 22] = [
+const CHOSEN: [Category; 23] = [
+    Category::Station,
     Category::House,
     Category::RowHouse,
     Category::Apartment,

@@ -732,3 +732,13 @@ purpose = "coal"
 
 [model.'dz\structures\industrial\power\power_station.p3d']
 purpose = "power"
+
+# The stations of the railway, out of use ones too: among the things of the railway, so only these two are buildings.
+
+[model.'dz\structures\rail\houses\rail_station_big.p3d']
+category = "station"
+purpose = "station"
+
+[model.'dz\structures\rail\houses\rail_station_small.p3d']
+category = "station"
+purpose = "station"

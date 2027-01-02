@@ -132,10 +132,17 @@ impl Prepared {
         &self.warnings
     }
 
-    /// Which buildings stand, as what and where the user wants them ([`naves_core::buildings::plan`]).
+    /// Which buildings stand, as what and where the user wants them ([`naves_core::buildings::plan`]). `terrain` is the
+    /// ground of the terrain data, before anything is built on it.
     #[must_use]
-    pub fn plan<'a>(&'a self, project: &'a Project, cell_m: f64) -> BuildingPlan<'a> {
+    pub fn plan<'a>(
+        &'a self,
+        project: &'a Project,
+        terrain: &'a Heightmap,
+        cell_m: f64,
+    ) -> BuildingPlan<'a> {
         plan(&PlanInput {
+            terrain: Some(terrain),
             sites: &self.read,
             graph: &self.graph,
             classes: &self.classes,

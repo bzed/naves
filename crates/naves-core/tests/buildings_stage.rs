@@ -313,6 +313,7 @@ impl Bed {
 
     fn plan(&self) -> BuildingPlan<'_> {
         plan(&PlanInput {
+            terrain: None,
             sites: &self.read,
             graph: &self.graph,
             classes: &self.classes,

@@ -114,11 +114,6 @@ fn no_model_clause(category: Option<Category>) -> String {
         Some(Category::Palace) => "no model of the parts of a palace is in the install".to_string(),
         // a ruin that was no castle gets no model at all (design 6.2)
         Some(Category::Special) => "a ruin that was no castle gets no model".to_string(),
-        // a station is reserved for the railway work and only keeps its ground free (design 6.2): the game has
-        // stations, so it is not the install that lacks one
-        Some(Category::Station) => {
-            "stations are not built yet, their ground is kept free for the railway".to_string()
-        }
         Some(other) => format!(
             "no model of {} nor of a category near it is in the install",
             what_it_is(Some(other))
@@ -569,9 +564,8 @@ fn pads_at_their_limit(
 /// One finding for each category that no model of the install has, at the building of it with the lowest id
 /// (design 6.10).
 ///
-/// [`Category::Station`] and [`Category::Special`] get none: the game has stations, which wait for the railway work,
-/// and a ruin that was no castle is given no model on purpose (design 6.2). Both stay in the report as `no_model`,
-/// which is how their building was dropped.
+/// [`Category::Special`] gets none: a ruin that was no castle is given no model on purpose (design 6.2). It stays in the
+/// report as `no_model`, which is how its building was dropped.
 fn categories_without_a_model(
     input: &FindingsInput<'_>,
     index: &BTreeMap<BuildingId, usize>,
@@ -587,7 +581,7 @@ fn categories_without_a_model(
         let Some(category) = input.plan.categories.get(i).copied().flatten() else {
             continue;
         };
-        if matches!(category, Category::Station | Category::Special) {
+        if category == Category::Special {
             continue;
         }
         let at = input
