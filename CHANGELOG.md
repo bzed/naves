@@ -19,7 +19,8 @@ All notable changes to this project are documented here. The format follows
   brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
   `build/report.json`; where a terrain tile has no material slot left for tarmac the cells are drawn as soil, which
   `ground.merged` counts.
-- **A place where people walk is paved ground**: a `highway=pedestrian` tagged `area=yes` and a `place=square` whose
+- **A place where people walk is paved ground**: a `highway=pedestrian` tagged `area=yes` or drawn as a
+  multipolygon, and a `place=square` whose
   own `surface` says paved are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
   roads inside them removed and access roads cut, with the same limits of size and slope. Their own `surface` tag still
   decides (a place tagged `surface=grass` stays grass), and a square of gravel or grass is no lot at all. Nothing of a

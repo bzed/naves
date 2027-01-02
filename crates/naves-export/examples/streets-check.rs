@@ -58,6 +58,8 @@ fn main() {
         forest_objects: false,
         rocks: false,
         power: false,
+        // the graph of the built roads, which the pedestrian streets are measured on
+        keep_surroundings: true,
         ..Stages::DEFAULT
     };
     let generated = generate_with(dir, &project, &tools, stages, &|_step| {}).expect("build");

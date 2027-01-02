@@ -502,7 +502,7 @@ the MCP `build` tool returns) has a line `Planning the tight curves (0.4 s)` wit
 **Lots: a car park, a camp site or a square gets one surface and smooth ground.** Car parks,
 camp sites, places where people walk and similar areas are *lots*: an area tagged `amenity=parking`,
 `amenity=tourist_bus_parking`, `highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`, a `highway=pedestrian`
-tagged `area=yes`, and a `place=square` whose own `surface` says paved. In short: a lot gets one surface (grass, soil or
+tagged `area=yes` or drawn as a multipolygon, and a `place=square` whose own `surface` says paved. In short: a lot gets one surface (grass, soil or
 tarmac, see above: tarmac only where the lot's own tag says paved or where it is a paved place like a square, because a
 tarmac layer of its own does not show in the game), the roads inside it are removed, and an access road is kept and
 ends just inside it. A pedestrian area is paved ground by itself: it gets the tarmac even without a `surface` tag, unless

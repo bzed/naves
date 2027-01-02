@@ -173,12 +173,17 @@ fn classify<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<(Surfa
 /// tagged `area=yes`, and `place=square` whose own `surface` says paved. Single bays (`amenity=parking_space`) and
 /// pitches (`tourism=camp_pitch`) are not lots, and neither is a square of gravel, ground or grass: only a paved one is
 /// paved ground.
+///
+/// A multipolygon is an area by its type, so a pedestrian one needs no `area=yes`; it is kept with that tag, because the
+/// kind of the lot is read from the kept tags, which do not have the type.
 fn lot_tags<'a>(
     tags: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Option<BTreeMap<String, String>> {
     let mut is_lot = false;
+    let mut multipolygon = false;
     let mut kept = BTreeMap::new();
     for (key, value) in tags {
+        multipolygon |= (key, value) == ("type", "multipolygon");
         is_lot |= matches!(
             (key, value),
             ("amenity", "parking" | "tourist_bus_parking")
@@ -188,6 +193,13 @@ fn lot_tags<'a>(
         if LOT_TAGS.contains(&key) {
             kept.insert(key.to_string(), value.to_string());
         }
+    }
+    if multipolygon
+        && kept
+            .get("highway")
+            .is_some_and(|value| value == "pedestrian")
+    {
+        kept.insert("area".to_string(), "yes".to_string());
     }
     let get = |key: &str| kept.get(key).map(String::as_str);
     let walks = get("highway") == Some("pedestrian") && get("area") == Some("yes");
