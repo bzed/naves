@@ -982,12 +982,14 @@ of the deck comes from something that is not there (a deck joined from bridges t
 off its ground): look at the bridge and the roads around it in the game or the map, and report it with the way id.
 The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
 
-**`bridge_painted` (information): "Bridge 1473315803 is not built: its way is a driveway or parking aisle that joins no two roads, or a hiking trail, ..."**
+**`bridge_painted` (information): "Bridge 1473315803 is not built: its way is a driveway or parking aisle that joins no two roads, or a demanding mountain hiking trail, ..."**
 A bridge that a car takes in OpenStreetMap is only painted on the ground, because its way is a driveway or a parking aisle that
-joins no two roads, or a track tagged as a hiking trail (`sac_scale`). Such an aisle leads to a yard, lies in a car park or other lot, or comes back to
-a place that the roads reach by a short way themselves (300 m, or three times the way over the bridge). The number is the OpenStreetMap way, the
-position its middle. If you want a road there, draw it in the editor with a bridge, or take the tag `service` or `sac_scale`
-off the way in `edits/ways.toml`. Footbridges are not told. Only the build reports it, not the GUI or the MCP tools.
+joins no two roads, or a track that a demanding grade (`sac_scale=demanding_mountain_hiking`) makes a trail. A grade of
+`hiking` or `mountain_hiking` does not do that: such a track is the road its other tags make it. Such an aisle leads to a
+yard, lies in a car park or other lot, or comes back to a place that the roads reach by a short way themselves (300 m, or
+three times the way over the bridge). The number is the OpenStreetMap way, the position its middle. If you want a road
+there, draw it in the editor with a bridge, or take the tag `service` or `sac_scale` off the way in `edits/ways.toml`.
+Footbridges are not told. Only the build reports it, not the GUI or the MCP tools.
 
 **`bridge_clearance_implausible` (warning): "A bridge clears the road below by 255.0 m, more than the 34.5 m a deck over it can"**
 A bridge clears the road or line below it by more than it should (4.5 m over a road, more over a railway) plus 30 m, the

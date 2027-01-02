@@ -34,6 +34,11 @@ All notable changes to this project are documented here. The format follows
   `naves treecover fetch --source eu` fetches the Copernicus data once the service answers again. A Copernicus file
   from an earlier run stays on disk and in `sources.tree_cover`. `--source eu` still ends with the error, and when
   both sources fail the error names both.
+- **A track keeps being a road whatever its hiking grade says**: `sac_scale=hiking` and `mountain_hiking` make a
+  footpath of a `path` only, no longer of a `highway=track` or of a road above it — in the Alps mappers put the grade
+  of a marked trail on the forestry road that belongs to it. On the Berchtesgaden example about 18 km of track that
+  had no road at all appear, and the driveway bridges of such a track are built as roads, so `bridge_painted` tells
+  them no more. `demanding_mountain_hiking` and harder, and a bad `trail_visibility`, keep their meaning.
 
 ### Added
 

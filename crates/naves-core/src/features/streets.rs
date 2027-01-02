@@ -146,8 +146,9 @@ fn joined_within(roads: &BTreeMap<i64, Vec<(i64, f64)>>, from: i64, to: i64, nea
 }
 
 /// The bridges of `ways` that are only painted on the ground although a car drives over them in OpenStreetMap, as the way
-/// and the middle of each stretch of it on the map: a driveway or parking aisle that joins no two roads, a track tagged as a hiking trail
-/// (`sac_scale`). `features` are those [`super::road_features`] made of the ways. A footbridge is no such bridge.
+/// and the middle of each stretch of it on the map: a driveway or parking aisle that joins no two roads, a track that a
+/// demanding grade (`sac_scale=demanding_mountain_hiking`) makes a trail. A grade of `hiking` or `mountain_hiking` leaves
+/// a track what it is. `features` are those [`super::road_features`] made of the ways. A footbridge is no such bridge.
 #[must_use]
 pub fn painted_bridges(ways: &[OsmWay], features: &[Feature]) -> Vec<(i64, (f64, f64))> {
     let for_cars: BTreeSet<i64> = ways
