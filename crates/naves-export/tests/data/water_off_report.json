@@ -134,6 +134,8 @@
     "not_drivable_m": 0.0,
     "open": 0,
     "paths_too_steep_m": -0.0,
+    "paved_path_earth_m": 0.0,
+    "paved_path_m": 0.0,
     "pieces": 18,
     "planning": {
       "enabled": false

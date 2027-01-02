@@ -13,7 +13,7 @@ use naves_core::osm::{
 use naves_core::osmcopy::select;
 use naves_core::osmdata::{read_copy, read_copy_from_bytes};
 use naves_core::surface::SurfaceClass;
-use naves_formats::osm::OsmData;
+use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 
 /// A window grown by more than the margin the readers use, for [`select`].
 fn grown(w: GeoWindow) -> GeoWindow {
@@ -601,6 +601,73 @@ fn a_multipolygon_lot_gives_one_polygon_per_outer_ring() {
     // ways first, relations after them
     let relation_at = land.lots.iter().position(|l| l.relation).unwrap();
     assert!(land.lots[relation_at..].iter().all(|l| l.relation));
+}
+
+/// A closed ring of untagged ways, outer and with a hole, as a relation with `tags`.
+fn square_with_a_hole(tags: &[(&str, &str)]) -> OsmData {
+    let mut data = OsmData::default();
+    for (ring, (role, half)) in (1_i64..).zip([("outer", 0.001), ("inner", 0.0002)]) {
+        let corners = [(-half, -half), (-half, half), (half, half), (half, -half)];
+        let ids: Vec<i64> = (ring * 10..).take(corners.len()).collect();
+        for (&id, (lat, lon)) in ids.iter().zip(corners) {
+            let node = Node {
+                id,
+                lat: 47.5 + lat,
+                lon: 12.5 + lon,
+                tags: BTreeMap::new(),
+            };
+            data.nodes.insert(id, node);
+        }
+        let way = Way {
+            id: ring,
+            nodes: ids.iter().copied().chain([ring * 10]).collect(),
+            tags: BTreeMap::new(),
+        };
+        data.ways.insert(ring, way);
+        let relation = data.relations.entry(7).or_insert_with(|| Relation {
+            id: 7,
+            members: Vec::new(),
+            tags: tags
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        });
+        relation.members.push(Member {
+            kind: MemberType::Way,
+            id: ring,
+            role: role.to_string(),
+        });
+    }
+    data
+}
+
+#[test]
+fn a_pedestrian_multipolygon_is_an_area_without_saying_so() {
+    let window = GeoWindow {
+        south: 47.4,
+        west: 12.4,
+        north: 47.6,
+        east: 12.6,
+    };
+    // the relation is an area by its type: mappers leave `area=yes` out
+    let data = square_with_a_hole(&[("type", "multipolygon"), ("highway", "pedestrian")]);
+    let land = land_from(&data, window);
+    let [lot] = land.lots.as_slice() else {
+        panic!("one lot, not {:?}", land.lots);
+    };
+    assert!(lot.relation);
+    assert_eq!(lot.holes.len(), 1);
+    assert_eq!(
+        lot.tags,
+        BTreeMap::from([
+            ("area".to_string(), "yes".to_string()),
+            ("highway".to_string(), "pedestrian".to_string()),
+        ]),
+        "the kind of the lot is read from these tags, which do not keep the type"
+    );
+    // the same outline as a street of another kind is no lot
+    let data = square_with_a_hole(&[("type", "multipolygon"), ("highway", "residential")]);
+    assert_eq!(land_from(&data, window).lots, []);
 }
 
 #[test]

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use naves_core::heightmap::MapGeo;
 use naves_core::lot::{LotKind, Paving, Placement, areas, contains, edge_distance};
+use naves_core::osm::lot_tags_of;
 use naves_core::osm::{LotPolygon, OsmLand};
 use naves_core::project::Project;
 
@@ -85,6 +86,34 @@ fn kinds_come_from_the_tags() {
     ] {
         assert_eq!(one(&[pairs]).kind, kind, "{pairs:?}");
     }
+}
+
+#[test]
+fn a_pedestrian_area_and_a_paved_square_are_lots() {
+    // a place where people walk is paved ground, shaped as a car park is
+    assert_eq!(
+        one(&[("highway", "pedestrian"), ("area", "yes")]).kind,
+        LotKind::PedestrianArea
+    );
+    assert_eq!(
+        one(&[
+            ("place", "square"),
+            ("surface", "paving_stones"),
+            ("name", "Marktplatz")
+        ])
+        .kind,
+        LotKind::Square
+    );
+    // a line is no lot, and a square that says it is gravel or grass is none either: only a paved one is paved ground
+    assert!(lot_tags_of(&tags(&[("highway", "pedestrian")])).is_none());
+    for surface in ["gravel", "ground", "dirt", "grass", "sand"] {
+        assert!(
+            lot_tags_of(&tags(&[("place", "square"), ("surface", surface)])).is_none(),
+            "{surface}"
+        );
+    }
+    // a square that says nothing about its surface is none either
+    assert!(lot_tags_of(&tags(&[("place", "square")])).is_none());
 }
 
 #[test]

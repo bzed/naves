@@ -246,6 +246,7 @@ fn path_feature(way: i64, street: bool, points: &[(f64, f64)]) -> Feature {
             width_m: 3.0,
             street,
             trackbed: false,
+            paving: None,
         },
         points: points.to_vec(),
         nodes: (0..points.len())
@@ -590,6 +591,7 @@ fn an_unplaced_stretch_keeps_its_own_line() {
                 width_m: 1.5,
                 street: false,
                 trackbed: false,
+                paving: None,
             },
             points: vec![(0.0, 300.0), (100.0, 300.0)],
             nodes: vec![1, 2],
@@ -2431,6 +2433,7 @@ fn a_road_line_says_whether_it_is_unpaved() {
         width_m: 1.0,
         street: false,
         trackbed: false,
+        paving: None,
     };
     features.push(path);
     let graph = build_graph(&features);

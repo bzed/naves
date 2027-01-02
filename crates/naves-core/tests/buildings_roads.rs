@@ -1696,6 +1696,8 @@ fn the_class_of_a_way_is_its_highway_value() {
         ("", None),
         ("\u{0}\u{202e}", None),
         ("footway", Some(StreetClass::Path)),
+        // a pedestrian line is a street, and a street beside houses as a residential one is
+        ("pedestrian", Some(StreetClass::Residential)),
     ];
     let mut list: Vec<OsmWay> = ways
         .iter()

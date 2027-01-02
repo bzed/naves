@@ -2938,24 +2938,28 @@ mod tests {
     }
 
     #[test]
-    fn a_lot_keeps_tarmac_only_where_its_own_tag_says_paved() {
+    fn a_lot_keeps_tarmac_where_it_is_paved_by_itself() {
         let report = LotReport {
             classes: vec![
                 ("osm/way/1".to_string(), SurfaceClass::Tarmac),
                 ("osm/way/2".to_string(), SurfaceClass::Tarmac),
                 ("osm/way/3".to_string(), SurfaceClass::Tarmac),
                 ("osm/way/4".to_string(), SurfaceClass::Grass),
+                ("osm/way/5".to_string(), SurfaceClass::Tarmac),
             ],
             sources: vec![
                 SurfaceSource::Tag,
                 SurfaceSource::Roads,
                 SurfaceSource::Street,
                 SurfaceSource::Unserved,
+                // a pedestrian area or a square: paved ground by what it is, not by a tag about a street
+                SurfaceSource::Kind,
             ],
             ..LotReport::default()
         };
-        // the lot's own tag keeps tarmac, which then competes for a slot of the tile's palette like any other class;
-        // the roads and the street beside make a lot paved without saying that the lot itself is paved, so it is soil
+        // the lot's own tag, and being a pedestrian area or a square, keep tarmac, which then competes for a slot of
+        // the tile's palette like any other class; the roads and the street beside make a lot paved without saying
+        // that the lot itself is paved, so it is soil
         assert_eq!(
             lot_classes(&report),
             [
@@ -2963,6 +2967,7 @@ mod tests {
                 ("osm/way/2".to_string(), SurfaceClass::Soil),
                 ("osm/way/3".to_string(), SurfaceClass::Soil),
                 ("osm/way/4".to_string(), SurfaceClass::Grass),
+                ("osm/way/5".to_string(), SurfaceClass::Tarmac),
             ]
         );
         // a report whose sources are missing says nothing about the tag, so its tarmac is soil: no index panic

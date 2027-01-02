@@ -58,7 +58,7 @@ use naves_core::junctions::{
     Junction, JunctionKind, Junctions, add_lot_entries, find_junctions, hold_levelled_crossings,
 };
 use naves_core::lot::{
-    Assessed, LOTS_ENABLED, LotArea, LotReport, LotSurface, SurfaceSource, line_in_lots,
+    Assessed, LOTS_ENABLED, LotArea, LotReport, LotSurface, Paving, SurfaceSource, line_in_lots,
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
 use naves_core::objects::Leaning;
@@ -187,6 +187,12 @@ pub struct RoadStats {
     pub largest_miss_m: f64,
     /// Length of paths that are too steep to walk, in map metres.
     pub paths_too_steep_m: f64,
+    /// Length of path with a paved `surface` that is painted as paving because the ground under it is a settlement, in
+    /// map metres.
+    pub paved_path_m: f64,
+    /// Length of path with a paved `surface` that is painted as earth because the ground under it is no settlement, in
+    /// map metres.
+    pub paved_path_earth_m: f64,
 }
 
 /// How many crossings of roads and rails the build found, in [`RailReport`].
@@ -11181,8 +11187,9 @@ pub(crate) fn narrow(v: f64) -> f32 {
     narrowed
 }
 
-/// The classes the lots are painted with, from the decided ones: a lot keeps [`SurfaceClass::Tarmac`] only where its
-/// own OpenStreetMap `surface` tag says paved ([`SurfaceSource::Tag`]). A lot that only the roads that serve it or a
+/// The classes the lots are painted with, from the decided ones: a lot keeps [`SurfaceClass::Tarmac`] where its own
+/// OpenStreetMap `surface` tag says paved ([`SurfaceSource::Tag`]) and where it is a pedestrian area or a square
+/// ([`SurfaceSource::Kind`]: a place people walk on is paved ground). A lot that only the roads that serve it or a
 /// street beside it made paved is painted [`SurfaceClass::Soil`]: those tags say something about the road, not about
 /// the lot, and a car park of gravel or grass beside an asphalt street is the usual case. Every other class stays as
 /// decided, and the order and the ids stay as they are.
@@ -11199,9 +11206,12 @@ pub fn lot_classes(report: &LotReport) -> Vec<(String, SurfaceClass)> {
         .iter()
         .enumerate()
         .map(|(index, (id, class))| {
-            let paved_by_its_tag = report.sources.get(index).copied() == Some(SurfaceSource::Tag);
+            let paved_by_itself = matches!(
+                report.sources.get(index).copied(),
+                Some(SurfaceSource::Tag | SurfaceSource::Kind)
+            );
             let painted = match class {
-                SurfaceClass::Tarmac if !paved_by_its_tag => SurfaceClass::Soil,
+                SurfaceClass::Tarmac if !paved_by_itself => SurfaceClass::Soil,
                 decided => *decided,
             };
             (id.clone(), painted)
@@ -11279,25 +11289,110 @@ fn paint_under_water(
     }
 }
 
+/// What painting the paths came to: the metres of line painted as paving, and the metres of a path that its own
+/// `surface` tag calls paved that are painted as brown earth because the ground there is no settlement (`paint_paths`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PathPaving {
+    /// Metres of a path with a paved `surface` painted with a settlement's paving.
+    pub paved_m: f64,
+    /// Metres of a path with a paved `surface` that stay earth: the ground under them is no settlement.
+    pub earth_m: f64,
+}
+
 /// Paints the paths with lots: a path that is a street of a lot (`street: true`: a driveway or a parking aisle) and lies
 /// wholly in the lots (every point of its line, not only its vertices, in some lot of `lots` or within
 /// [`naves_core::lot::LOT_INSIDE_TOL_M`] of its edge) is not painted, the lot's own surface is the ground there. A street may pass from
 /// one lot into another that touches it. Every other path, a footway through a lot included, a street that leaves the
 /// lots and one that runs between two lots with a gap, is painted as before. `lots` are the lots that are painted (those
 /// with a decision): pass no lot that is excluded. Paint the lots first.
-pub fn paint_paths_with(surfaces: &mut SurfaceGrid, features: &[Feature], lots: &[LotArea]) {
+///
+/// A path whose own `surface` tag says paved is painted with [`SurfaceClass::Tarmac`] where the ground under it is a
+/// settlement ([`SurfaceClass::Settlement`]: a village, a farmyard, an industrial area) or paved already, and with brown
+/// earth everywhere else, so that a paved footpath or cycleway through a town stays paving there, also where a path of
+/// earth crosses it. A tile has four material slots, so a tile whose palette has no room for tarmac draws those cells as
+/// soil whatever is painted here; the ground report counts it ([`SurfaceClass::Tarmac`] merged into its nearest class)
+/// and the figures of [`PathPaving`] say how much of the line this rule reached.
+pub fn paint_paths_with(
+    surfaces: &mut SurfaceGrid,
+    features: &[Feature],
+    lots: &[LotArea],
+) -> PathPaving {
     let _span = tracing::debug_span!("fn.generate.paint_paths").entered();
-    for feature in features {
-        if let FeatureKind::Path {
-            width_m, street, ..
-        } = feature.kind
-        {
-            if street && line_in_lots(&feature.points, lots) {
-                continue;
+    let cell = surfaces.cell_m;
+    let mut painting = PathPaving::default();
+    let painted: Vec<(&Feature, f64, bool)> = features
+        .iter()
+        .filter_map(|feature| match feature.kind {
+            FeatureKind::Path {
+                width_m,
+                street,
+                paving,
+                ..
+            } if !(street && line_in_lots(&feature.points, lots)) => {
+                Some((feature, width_m, paving == Some(Paving::Paved)))
             }
-            surfaces.stroke_hard(&feature.points, width_m, SurfaceClass::Soil);
+            _ => None,
+        })
+        .collect();
+    // what takes paving is read from the ground before any path is painted, so the order of the ways does not matter
+    let mut pavement: Vec<usize> = Vec::new();
+    for &(feature, width_m, _) in painted.iter().filter(|(_, _, paved)| *paved) {
+        let (over, rest) = settlement_length(surfaces, &feature.points, cell);
+        painting.paved_m += over;
+        painting.earth_m += rest;
+        for span in surfaces.stroke_spans(&feature.points, width_m) {
+            pavement.extend(
+                (span.from..span.to)
+                    .filter_map(|col| surfaces.cell_index(col, span.row))
+                    .filter(|&index| surfaces.class_of(index).is_some_and(takes_paving)),
+            );
         }
     }
+    for &(feature, width_m, _) in &painted {
+        surfaces.stroke_hard(&feature.points, width_m, SurfaceClass::Soil);
+    }
+    // the paving comes last: a path of earth that crosses it does not cut it
+    for index in pavement {
+        surfaces.set_class(index, SurfaceClass::Tarmac);
+    }
+    painting
+}
+
+/// Whether a paved path is paving on ground of `class`: in a settlement, and where the ground is paved already (another
+/// paved path that crosses it, a paved lot).
+fn takes_paving(class: SurfaceClass) -> bool {
+    matches!(class, SurfaceClass::Settlement | SurfaceClass::Tarmac)
+}
+
+/// How much of `line` lies over a cell that [takes paving](takes_paving) and how much over any other ground, in metres: the line sampled
+/// every half cell. A sample is where the middle of a step lies.
+fn settlement_length(surfaces: &SurfaceGrid, line: &[(f64, f64)], cell: f64) -> (f64, f64) {
+    let step = (cell / 2.0).max(0.5);
+    let (mut over, mut rest) = (0.0, 0.0);
+    for pair in line.windows(2) {
+        let [from, to] = pair else { continue };
+        let length = (to.0 - from.0).hypot(to.1 - from.1);
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        let steps = (length / step).ceil().clamp(1.0, 1.0e6);
+        let piece = length / steps;
+        let mut taken = 0.0;
+        while taken < steps {
+            let share = (taken + 0.5) / steps;
+            taken += 1.0;
+            let at = (
+                from.0 + (to.0 - from.0) * share,
+                from.1 + (to.1 - from.1) * share,
+            );
+            if takes_paving(surfaces.at(at.0, at.1)) {
+                over += piece;
+            } else {
+                rest += piece;
+            }
+        }
+    }
+    (over, rest)
 }
 
 /// Paints the road beds on the ground: under every road piece, junction and end cap that was placed, along
@@ -11490,12 +11585,15 @@ fn statistics(
     roads: &Roads,
     pieces: &[PieceCheck],
     steep_paths: &[naves_core::checks::SteepPathSection],
+    painting: PathPaving,
 ) -> RoadStats {
     let mut stats = RoadStats {
         stretches: roads.graph.stretches.len(),
         pieces: roads.net.roads.len(),
         max_cut_m: roads.conformed.as_ref().map_or(0.0, |c| c.max_cut_m),
         max_fill_m: roads.conformed.as_ref().map_or(0.0, |c| c.max_fill_m),
+        paved_path_m: painting.paved_m,
+        paved_path_earth_m: painting.earth_m,
         ..RoadStats::default()
     };
     for stretch in &roads.graph.stretches {
@@ -12649,6 +12747,8 @@ pub(crate) fn generate_in_pool(
     }
     let mut forest_objects: Option<ForestObjects> = None;
     let mut rocks: Option<(EditedRocks, RockReport)> = None;
+    // what painting the paths came to, for the figures of the build
+    let painting;
     let (ground, planted) = {
         let _span = tracing::debug_span!("stage.paint_surfaces").entered();
         // the vegetation stage: the ground under the trees, before the lots, the paths, the user's ground edits and the
@@ -12699,7 +12799,7 @@ pub(crate) fn generate_in_pool(
         // them, so a lot wins over a road and a road over a bed
         paint_rails(&mut surfaces, &rail_track.beds);
         paint_lots(&mut surfaces, &lots, &classes);
-        paint_paths_with(&mut surfaces, &features, &painted);
+        painting = paint_paths_with(&mut surfaces, &features, &painted);
         if let Some(water) = water_surfaces.as_ref() {
             paint_under_water(&mut surfaces, &water.sheets, &heightmap);
         }
@@ -13123,7 +13223,7 @@ pub(crate) fn generate_in_pool(
     if let Some(built) = planted.as_ref() {
         warnings.extend(built.warnings.iter().cloned());
     }
-    let stats = statistics(&roads, &pieces, &steep_paths);
+    let stats = statistics(&roads, &pieces, &steep_paths, painting);
     // the entries that were kept in the file and not built, by id, models and replacements together
     let mut outside: Vec<u64> = placed_edits
         .models_outside
