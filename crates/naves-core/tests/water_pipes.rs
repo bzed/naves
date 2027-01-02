@@ -12,6 +12,7 @@
 mod waterfix;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::FRAC_PI_2;
 
 use naves_core::catalog::Pipe;
 use naves_core::corridor::{Pt, WaterClass};
@@ -31,6 +32,9 @@ const ORIGIN_M: f64 = 0.23;
 const COVER_M: f64 = 0.5;
 /// The depth of a stream's bed under its bank top.
 const DEEP_M: f64 = 0.75;
+
+/// The model of a pipe that lies along its x axis.
+const ACROSS_MODEL: &str = "across.p3d";
 
 fn pipe() -> Pipe {
     Pipe {
@@ -146,8 +150,18 @@ type Ends = ((f64, f64), (f64, f64), f64);
 /// The two ends of the lowest line of a pipe that lies along x, from west to east, and its outer diameter.
 fn ends(pipe: &PlacedPipe) -> Ends {
     let scale = pipe.object.scale;
-    let east = pipe.object.yaw.sin().signum();
-    let (half, lean) = (LENGTH_M * scale / 2.0, pipe.pitch * east);
+    // a model along its x axis points there with its right side, which leans down by the roll
+    let (along, up) = if pipe.object.model == ACROSS_MODEL {
+        assert!(
+            pipe.pitch.abs() < 1e-12,
+            "the axis does not lie in the pitch"
+        );
+        (pipe.object.yaw + FRAC_PI_2, -pipe.roll)
+    } else {
+        assert!(pipe.roll.abs() < 1e-12, "the pipe is turned about itself");
+        (pipe.object.yaw, pipe.pitch)
+    };
+    let (half, lean) = (LENGTH_M * scale / 2.0, up * along.sin().signum());
     let middle = pipe.height - ORIGIN_M * scale / lean.cos();
     (
         (
@@ -272,6 +286,32 @@ fn a_road_with_no_room_gets_no_pipe() {
         panic!("{left:?}")
     };
     assert!((missing - 0.4).abs() < 0.02, "{missing:.2}");
+}
+
+#[test]
+fn a_model_along_its_x_axis_leans_with_the_bed_too() {
+    let (net, levels) = stream(0.3);
+    let z = bed(&levels, 175.0) + PIPE_ROOM_M;
+    let across = Pipe {
+        model: ACROSS_MODEL.to_string(),
+        axis_x: true,
+        ..pipe()
+    };
+    let led = pipe_rows(
+        &net,
+        &levels,
+        &[crossing("r", 200.0).0],
+        &spans(&[200.0]),
+        &across,
+        &Built::of(&road(200.0, z)),
+        &ground(&levels, &[(200.0, z)]),
+        &|_| false,
+    );
+    assert!(led.rows[0].pipes.len() > 3);
+    // the ends of its pipes meet
+    let (west, east, _) = row_ends(&led.rows[0]);
+    let fall = (west.1 - east.1) / (east.0 - west.0);
+    assert!((fall - 0.3).abs() < 0.06, "{fall:.2}");
 }
 
 /// The bed of `w` at `heights` (metres along it, and metres up).

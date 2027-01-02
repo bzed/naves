@@ -717,6 +717,7 @@ struct LegPipe {
     height: f64,
     yaw: f64,
     pitch: f64,
+    roll: f64,
     scale: f64,
 }
 
@@ -746,11 +747,18 @@ fn leg_pipes(a: Corner, b: Corner, width: f64, pipe: &Pipe) -> Vec<LegPipe> {
         .map(|n| {
             let middle = (f64::from(n) + 0.5) * length - over;
             let (at, bottom) = between(a, b, middle / whole);
+            // the right side of a model that lies along its x axis points down the water
+            let (pitch, roll) = if pipe.axis_x {
+                (0.0, -lean)
+            } else {
+                (lean, 0.0)
+            };
             LegPipe {
                 at,
                 height: bottom - pipe.bottom * scale / lean.cos(),
                 yaw: yaw_for(pipe, heading),
-                pitch: if pipe.axis_x { 0.0 } else { lean },
+                pitch,
+                roll,
                 scale,
             }
         })
@@ -789,6 +797,7 @@ fn pipes_along(
                 },
                 height: laid.height,
                 pitch: laid.pitch,
+                roll: laid.roll,
             }
         })
         .collect()

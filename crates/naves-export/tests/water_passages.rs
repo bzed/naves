@@ -544,3 +544,62 @@ fn a_bridge_too_short_to_open_the_ground_under_it_stands_over_a_pipe() {
         assert!(closed.is_empty(), "{solve:?}: {closed:?}");
     }
 }
+
+/// Turns the pipe of the fake game so that it lies along the x axis of its model.
+fn turn_the_pipe(env: &naves_export::testing::FakeEnv) {
+    let (r, half) = (1.23, 1.52);
+    let corners: Vec<[f32; 3]> = [-half, half]
+        .iter()
+        .flat_map(|&x| [[x, -r, -r], [x, r, -r], [x, r, r], [x, -r, r]])
+        .collect();
+    let faces = [vec![0, 1, 2, 3], vec![4, 5, 6, 7]];
+    let bytes = naves_formats::odol::synthetic::model_bytes_with_centre(
+        &[],
+        &corners,
+        &faces,
+        &[],
+        naves_export::testing::SYNTHETIC_CENTRE,
+    );
+    let file = "pbo-trees/structures_industrial/Misc/Misc_Concretepipe.p3d";
+    let file = env.root.join(file);
+    assert!(file.is_file());
+    std::fs::write(file, bytes).unwrap();
+    env.repack().unwrap();
+}
+
+#[test]
+fn a_pipe_that_lies_across_its_model_is_rolled_with_the_bed() {
+    let (_dir, env, proj) = setup();
+    turn_the_pipe(&env);
+    let nodes = [STREAM, ACROSS].concat();
+    let ways = [stream(), across("highway", "tertiary")];
+    let p = project_on(&proj, |_, y| (y - 500.0) * 0.1, &nodes, &ways);
+    let stages = Stages {
+        water: true,
+        ..Stages::NO_PLANTS
+    };
+    let on = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+    let row: Vec<usize> = (0..on.objects.len())
+        .filter(|&n| {
+            let id = on.objects[n].id.as_ref();
+            id.is_some_and(|id| id.preset == PIPE_PRESET && id.feature.starts_with("20:"))
+        })
+        .collect();
+    assert!(row.len() > 1, "{row:?}");
+    // the right side of the model points down the water, and lies lower by what the row falls
+    let (first, last) = (row[0], row[row.len() - 1]);
+    let down = (
+        on.objects[last].x - on.objects[first].x,
+        on.objects[last].y - on.objects[first].y,
+    );
+    let length = down.0.hypot(down.1);
+    let fall = f64::from(on.heights[first] - on.heights[last]) / length;
+    assert!(fall > 0.01, "{fall:.3}");
+    for n in row {
+        let right = (on.objects[n].yaw + std::f64::consts::FRAC_PI_2).sin_cos();
+        let along = (right.0 * down.0 + right.1 * down.1) / length;
+        assert!(along > 0.999, "{:?}", on.objects[n]);
+        assert!((on.rolls[n].tan() - fall).abs() < 1e-3, "{}", on.rolls[n]);
+        assert!(on.pitches[n].abs() < 1e-9, "{}", on.pitches[n]);
+    }
+}

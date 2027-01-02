@@ -559,8 +559,8 @@ pub struct Generated {
     /// of track on a grade (that only while [`naves_core::rail::PITCH_PIECES`] is on, bridges always).
     pub pitches: Vec<f64>,
     /// How far each object is rolled, right side down, about the axis along its heading, in radians, in the order of
-    /// `objects`: zero for everything but a model the user placed, a streambed on a steep slope and a small sheet that
-    /// closes the outside of a bend of a river.
+    /// `objects`: zero for everything but a model the user placed, a streambed on a steep slope, a small sheet that
+    /// closes the outside of a bend of a river and a culvert pipe whose model lies across its heading.
     pub rolls: Vec<f64>,
     /// The bridge replacements among `objects`: the index of the model and the id of its entry in `edits/objects.toml`.
     /// The other objects without an id are the placed models.
@@ -12592,11 +12592,11 @@ pub(crate) fn generate_in_pool(
         .as_ref()
         .and_then(naves_core::bridgekind::panel_slab);
     let slabs = slab.map_or_else(Vec::new, |slab| apron_objects(&roads.aprons, slab));
-    let pipe_pitches: BTreeMap<ObjectId, (String, f64)> = pipes
+    let pipe_leans: BTreeMap<ObjectId, (String, f64, f64)> = pipes
         .iter()
         .filter_map(|pipe| {
             let id = pipe.object.id.clone()?;
-            Some((id, (pipe.object.model.clone(), pipe.pitch)))
+            Some((id, (pipe.object.model.clone(), pipe.pitch, pipe.roll)))
         })
         .collect();
     let laid_last = pipes
@@ -12926,6 +12926,11 @@ pub(crate) fn generate_in_pool(
 
     // of all objects, the poles too (they stand upright)
     // track that is pitched (see `PITCH_PIECES`) is tilted by the grade of its profile
+    // how a pipe leans with its bed, but not the model the user put in its place
+    let lean_of = |object: &PlacedObject| {
+        let (model, pitch, roll) = pipe_leans.get(object.id.as_ref()?)?;
+        (*model == object.model).then_some((*pitch, *roll))
+    };
     let mut pitches: Vec<f64> = objects
         .iter()
         .map(|object| {
@@ -12933,14 +12938,8 @@ pub(crate) fn generate_in_pool(
             if let Some(level) = object.id.as_ref().and_then(|id| water_levels.get(id)) {
                 return level.pitch;
             }
-            // and a pipe to its bed, but not the model the user put in its place
-            if let Some((_, pitch)) = object
-                .id
-                .as_ref()
-                .and_then(|id| pipe_pitches.get(id))
-                .filter(|(model, _)| *model == object.model)
-            {
-                return *pitch;
+            if let Some((pitch, _)) = lean_of(object) {
+                return pitch;
             }
             object
                 .id
@@ -12953,12 +12952,15 @@ pub(crate) fn generate_in_pool(
                 })
         })
         .collect();
-    // a water piece leans to the side as its ground does
+    // a water piece leans to the side as its ground does, and a pipe that lies across its model as its bed does
     let mut rolls: Vec<f64> = objects
         .iter()
         .map(|object| {
             let level = object.id.as_ref().and_then(|id| water_levels.get(id));
-            level.map_or(0.0, |level| roll_of_bank(level.pitch, level.bank))
+            level.map_or_else(
+                || lean_of(object).map_or(0.0, |(_, roll)| roll),
+                |level| roll_of_bank(level.pitch, level.bank),
+            )
         })
         .collect();
     // the user's models are turned as their entries say

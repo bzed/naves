@@ -323,6 +323,7 @@ pub fn pipe_mouths(
                         },
                         height: mouth.bottom - pipe.bottom * scale,
                         pitch: 0.0,
+                        roll: 0.0,
                     });
                     slot = slot.saturating_add(1);
                 }

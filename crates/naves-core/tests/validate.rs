@@ -3090,6 +3090,7 @@ fn a_row_of_pipes_under_two_bridges_counts_for_each_of_them() {
         },
         height: 100.0,
         pitch: 0.0,
+        roll: 0.0,
     };
     let row = PipeRow {
         pipes: (0..3).map(pipe).collect(),
