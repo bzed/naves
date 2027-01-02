@@ -16,7 +16,8 @@ use rayon::prelude::*;
 
 use super::mapped::{ladder_to, model_of, step, view_bearing};
 use super::models::{FOREST_MODELS, ForestModel, ObjectKind};
-use super::space::{Space, foot_of, outline_distance};
+use super::space::Space;
+use crate::keep::{foot_of, outline_distance};
 use super::{FOREST_PRESET, ForestObject, ForestryInput, ForestryReport, KindReport};
 use crate::fill::poisson::unit;
 use crate::fill::rng::{hash_of, rng_for};
