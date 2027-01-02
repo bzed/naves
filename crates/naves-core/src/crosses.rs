@@ -14,13 +14,13 @@
 //! [`COMMON_LEAST`] summits have one (by tag or by a point), and they are at least [`COMMON_SHARE`] of the named
 //! summits. And only a summit that has a name and is prominent (its place stands [`PROMINENT_REAL_M`] real metres
 //! over the mean height of the ring of [`RING_REAL_M`] around it); of two such summits nearer than
-//! [`RING_REAL_M`] only the higher one. There is no list of countries: the data of the map decides ([`summits`]).
+//! [`RING_REAL_M`] only the higher one. There is no list of countries: the data of the map decides.
 //!
 //! # Where
 //!
 //! At the highest place of the built terrain within [`SEARCH_REAL_M`] real metres of the mapped place, but not on or
 //! within [`KEEP_M`] metres of a road, a rail bed, a building, a water bank or a lot; a cross that finds no place is
-//! left out and counted ([`place`]).
+//! left out and counted.
 //!
 //! A wayside cross or shrine (`historic=wayside_cross`, `historic=wayside_shrine`) stands where it is mapped; one
 //! that stands on a road or a path moves [`BESIDE_M`] metres beside its edge, at most [`AWAY_M`] metres from the
@@ -31,7 +31,7 @@
 //! The `height` of OpenStreetMap where it is a sane size of a cross, times the map's height scale and never under
 //! [`LEAST_M`] metres; else [`LEAST_M`] to [`SEEDED_MOST_M`] by the seed of the place, and [`TALL_LEAST_M`] to
 //! [`TALL_MOST_M`] for the summits that stand [`EXALTED_REAL_M`] real metres over their ring and are among the
-//! highest tenth of the map's named summits ([`size`]).
+//! highest tenth of the map's named summits.
 //!
 //! # The ground
 //!
@@ -56,6 +56,7 @@ use crate::surround::{KeepKind, KeptShape, Outline, Surroundings};
 pub use edits::{EditedCrosses, apply_cross_edits, is_cross};
 pub use models::{ALL as CROSS_MODELS, CrossModel, SUMMIT_CROSS, WAYSIDE_MODELS, cross_model};
 pub use report::CrossReport;
+pub use size::{LEAST_M, SANE_HEIGHT_M, SEEDED_MOST_M, TALL_LEAST_M, TALL_MOST_M};
 
 /// Whether the crosses stage runs in a build. On since 2026-01-04 (maintainer decision): most mountains of Europe
 /// have a summit cross.
@@ -103,6 +104,23 @@ pub const SINK_SHARE: f64 = 0.1;
 /// A summit this far, in real metres, over its ring may get a tall cross.
 pub const EXALTED_REAL_M: f64 = 150.0;
 
+/// Which of the stage's models the install has: what needs a model that is not there is not built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Models {
+    /// The straight grave cross of the summits ([`SUMMIT_CROSS`]).
+    pub summit: bool,
+    /// The calvaries of the wayside crosses and shrines ([`WAYSIDE_MODELS`]).
+    pub wayside: bool,
+}
+
+impl Models {
+    /// Every model of the stage.
+    pub const ALL: Models = Models {
+        summit: true,
+        wayside: true,
+    };
+}
+
 /// What the stage reads.
 pub struct CrossInput<'a> {
     /// The project: its seed, its scales and the size of its map.
@@ -119,6 +137,8 @@ pub struct CrossInput<'a> {
     pub edits: &'a [PinnedEdit],
     /// Whether the stones at the feet are wanted: the rock stage is on and places stones (`[rocks] density`).
     pub stones: bool,
+    /// What the install has of the models: what is missing is not built.
+    pub models: Models,
 }
 
 /// What the stage built.
@@ -146,7 +166,7 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
         return CrossBuilt::default();
     };
     let grid = KeepGrid::new(input.project.map_size_m(), &input.surroundings.kept);
-    for cross in &plan.summit {
+    for cross in plan.summit.iter().filter(|_| input.models.summit) {
         let model = &SUMMIT_CROSS;
         let height_m = size::height_m(input, cross.height.as_deref(), &cross.feature, cross.tall);
         let scale = height_m / model.height();
@@ -181,7 +201,7 @@ pub fn build(input: &CrossInput<'_>) -> CrossBuilt {
             report.stones += place::stones(input, &grid, &mut objects, &cross.feature, at);
         }
     }
-    for wayside in &plan.wayside {
+    for wayside in plan.wayside.iter().filter(|_| input.models.wayside) {
         let model = wayside.model;
         let Some(found) = place::wayside(input, &grid, wayside.at) else {
             report.left_out += 1;

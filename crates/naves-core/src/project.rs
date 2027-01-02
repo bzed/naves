@@ -67,6 +67,9 @@ pub struct Project {
     /// How many forest objects the map gets (`[forest_objects]`).
     #[serde(default, skip_serializing_if = "ForestObjectSettings::is_default")]
     pub forest_objects: ForestObjectSettings,
+    /// How the summit crosses, wayside crosses and shrines are built (`[crosses]`).
+    #[serde(default, skip_serializing_if = "CrossSettings::is_default")]
+    pub crosses: CrossSettings,
     /// How many rocks the map gets and which big ones (`[rocks]`).
     #[serde(default, skip_serializing_if = "RockSettings::is_default")]
     pub rocks: RockSettings,
@@ -426,6 +429,30 @@ pub struct RailSettings {
     /// default. The height solve keeps the track at or below it where the ground allows and cuts or fills where not.
     #[serde(default = "default_rail_max_grade")]
     pub max_grade: f64,
+}
+
+/// How the summit crosses, the wayside crosses and the shrines are built.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossSettings {
+    /// Whether the summit crosses, wayside crosses and shrines of OpenStreetMap are built: `true` by default. With
+    /// `false` the build has none, and the edits of crosses wait in their file.
+    #[serde(default = "default_rail_build", skip_serializing_if = "is_built")]
+    pub build: bool,
+}
+
+impl Default for CrossSettings {
+    fn default() -> Self {
+        CrossSettings {
+            build: default_rail_build(),
+        }
+    }
+}
+
+impl CrossSettings {
+    fn is_default(&self) -> bool {
+        *self == CrossSettings::default()
+    }
 }
 
 fn default_rail_build() -> bool {
@@ -864,6 +891,7 @@ impl Project {
             vegetation: VegetationSettings::default(),
             fills: Vec::new(),
             forest_objects: ForestObjectSettings::default(),
+            crosses: CrossSettings::default(),
             rocks: RockSettings::default(),
             buildings: BuildingSettings::default(),
             mods: Vec::new(),
@@ -997,6 +1025,10 @@ impl Project {
                     .entry("build")
                     .or_insert_with(|| serde_json::json!(true));
             }
+            // the crosses are built unless the project says otherwise, and their section leaves `build` out while it
+            // is true: setting it on a project whose file has none has to find the field
+            root.entry("crosses")
+                .or_insert_with(|| serde_json::json!({ "build": true }));
             root.entry("climate")
                 .or_insert_with(|| serde_json::json!(Climate::Temperate));
             root.entry("ground").or_insert_with(|| {

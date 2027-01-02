@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use naves_core::catalog::PieceCatalog;
+use naves_core::crosses::CROSS_PRESET;
 use naves_core::edits::objects::{ObjectAction, ObjectEdit};
 use naves_core::edits::{HeightMode, PlacedModel};
 use naves_core::forestry::FOREST_PRESET;
@@ -239,11 +240,12 @@ fn pose_of(generated: &Generated, id: &ObjectId) -> Option<BuiltPose> {
     })
 }
 
-/// The forest objects or the rocks of the build, whichever `preset` made.
+/// The forest objects, the rocks or the crosses of the build, whichever `preset` made.
 pub(super) fn leaning_of<'a>(generated: &'a Generated, preset: &str) -> Option<&'a Leaning> {
     match preset {
         FOREST_PRESET => Some(&generated.forestry),
         ROCK_PRESET => Some(&generated.rocks),
+        CROSS_PRESET => Some(&generated.crosses),
         _ => None,
     }
 }

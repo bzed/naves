@@ -31,8 +31,8 @@ impl CrossModel {
 pub const SUMMIT_CROSS: CrossModel = CrossModel {
     path: "dz\\structures\\specific\\cemeteries\\cemetery_smallcross.p3d",
     shape: ModelBox {
-        min: [-0.28, 0.0, -0.05],
-        max: [0.29, 0.87, -0.03],
+        min: [-0.28313, -0.00678, -0.04333],
+        max: [0.29318, 0.86644, -0.02317],
     },
 };
 
@@ -41,22 +41,22 @@ pub const WAYSIDE_MODELS: [CrossModel; 3] = [
     CrossModel {
         path: "dz\\structures_bliss\\specific\\cultural\\misc_calvary1.p3d",
         shape: ModelBox {
-            min: [-0.40, -0.40, -0.37],
-            max: [0.40, 3.28, 0.36],
+            min: [-0.40043, -0.39731, -0.36423],
+            max: [0.39909, 3.28557, 0.36337],
         },
     },
     CrossModel {
         path: "dz\\structures_bliss\\specific\\cultural\\misc_calvary2.p3d",
         shape: ModelBox {
-            min: [-0.38, -0.63, -0.38],
-            max: [0.38, 3.35, 0.38],
+            min: [-0.38167, -0.62844, -0.38167],
+            max: [0.38167, 3.35417, 0.38167],
         },
     },
     CrossModel {
         path: "dz\\structures_bliss\\specific\\cultural\\misc_calvary3.p3d",
         shape: ModelBox {
-            min: [-0.38, -0.63, -0.38],
-            max: [0.38, 3.35, 0.38],
+            min: [-0.38167, -0.62844, -0.38167],
+            max: [0.38167, 3.35417, 0.38167],
         },
     },
 ];

@@ -133,6 +133,7 @@ impl World {
             surroundings: &self.surroundings,
             edits: &[],
             stones: true,
+            models: naves_core::crosses::Models::ALL,
         };
         build(&input)
     }
@@ -865,6 +866,7 @@ fn stones_stand_at_the_foot_of_a_cross_but_not_without_the_rock_stage() {
         surroundings: &world.surroundings,
         edits: &[],
         stones: false,
+        models: naves_core::crosses::Models::ALL,
     };
     let built = build(&input);
     assert!(stones_of(&built).is_empty(), "{:?}", built.objects.objects);
@@ -920,5 +922,9 @@ fn the_same_input_gives_the_same_output() {
         slot: 0,
     }));
     // a cross is as tall as its model and its scale say
-    assert_eq!(SUMMIT_CROSS.height(), 0.87);
+    assert!(
+        near(SUMMIT_CROSS.height(), 0.87322, 1e-5),
+        "{}",
+        SUMMIT_CROSS.height()
+    );
 }

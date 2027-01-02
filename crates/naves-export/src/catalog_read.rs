@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::game_files::GameFiles;
 use crate::tools::Tools;
 use dayzmake_core::measure::{ModelShape, measure};
+use naves_core::crosses::cross_model;
 use naves_core::forestry::models::forest_model;
 use naves_core::rocks::rock_model;
 use naves_core::seat::ModelBox;
@@ -783,8 +784,9 @@ pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), 
 /// How far a side of a forest object's box may be off the table, in metres.
 const FOREST_SIZE_TOLERANCE_M: f64 = 0.05;
 
-/// Checks the models of the forest objects and rocks the build places against the tables of their boxes
-/// ([`naves_core::forestry::models`], [`naves_core::rocks`]): the build stands them on the ground by those tables,
+/// Checks the models of the forest objects, rocks and crosses the build places against the tables of their boxes
+/// ([`naves_core::forestry::models`], [`naves_core::rocks`], [`naves_core::crosses::CROSS_MODELS`]): the build stands
+/// them on the ground by those tables,
 /// so a game update that changes a model must not leave them in the air or in the ground. `used` holds game paths,
 /// lower case with `\`; those that are in neither table are not looked at.
 ///
@@ -803,6 +805,7 @@ pub fn check_forest_models(
             forest_model(path)
                 .map(|m| (m.path, m.shape))
                 .or_else(|| rock_model(path).map(|m| (m.path, m.shape)))
+                .or_else(|| cross_model(path).map(|m| (m.path, m.shape)))
         })
         .collect();
     let paths: Vec<&str> = used.iter().map(|m| m.0).collect();

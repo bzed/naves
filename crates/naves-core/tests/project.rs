@@ -1301,6 +1301,34 @@ fn water_is_built_unless_the_project_turns_it_off() {
 }
 
 #[test]
+fn crosses_are_built_unless_the_project_turns_them_off() {
+    let p = Project::new("x", 47.0, 12.0, 4000.0);
+    assert!(p.crosses.build);
+    // the default section is left out of the file, and a file without it builds the crosses
+    assert!(!toml::to_string(&p).unwrap().contains("[crosses]"));
+    assert!(Project::parse(&base()).unwrap().crosses.build);
+    for p in [p, Project::new("y", 47.0, 12.0, 4000.0)] {
+        let off = p
+            .with_value("crosses.build", serde_json::json!(false))
+            .unwrap();
+        assert!(!off.crosses.build);
+        let text = toml::to_string(&off).unwrap();
+        assert!(
+            text.contains("[crosses]") && text.contains("build = false"),
+            "{text}"
+        );
+        assert!(!Project::parse(&text).unwrap().crosses.build);
+    }
+    // the section is known to the parser and it has no other field
+    let with = |settings: &str| format!("{}\n{settings}\n", base());
+    assert!(Project::parse(&with("[crosses]\nbuild = true")).is_ok());
+    let error = Project::parse(&with("[crosses]\nheight = 3"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("height"), "{error}");
+}
+
+#[test]
 fn the_depth_of_a_lake_bed_round_trips() {
     let text = format!("{}\n[water]\nlake_depth_m = 4.0\n", base());
     let p = Project::parse(&text).unwrap();

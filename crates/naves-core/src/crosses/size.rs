@@ -17,8 +17,10 @@ pub const LEAST_M: f64 = 2.0;
 /// The most a cross is high that the seed decides, in metres.
 pub const SEEDED_MOST_M: f64 = 3.0;
 
-/// The least and the most a tall summit cross is high, in metres.
+/// The least a tall summit cross is high, in metres.
 pub const TALL_LEAST_M: f64 = 4.0;
+
+/// The most a tall summit cross is high, in metres.
 pub const TALL_MOST_M: f64 = 4.5;
 
 /// A `height` tag between these is the size of a cross; nothing else is.
